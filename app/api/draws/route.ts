@@ -1,8 +1,14 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
 import { getPrincipal, verifySameOrigin } from "@/lib/authorization";
-import { executePersistentDraw, getPublicState } from "@/lib/event-repository";
+import {
+  executePersistentDraw,
+  getPublicState,
+  reserveDraw,
+} from "@/lib/event-repository";
 import { enforceRateLimit } from "@/lib/rate-limit";
+import { drawIdPattern } from "@/lib/draw-public";
+import { isCompletedTear } from "@/lib/paper-tear";
 
 const errorMap: Record<string, { status: number; message: string }> = {
   EVENT_PAUSED: { status: 409, message: "活動目前暫停，恢復後再繼續。" },
@@ -12,6 +18,10 @@ const errorMap: Record<string, { status: number; message: string }> = {
   IDEMPOTENCY_KEY_REUSED: { status: 409, message: "請求代碼與原操作不一致。" },
   NO_LEGAL_PROVIDER: { status: 409, message: "目前沒有可完成接棒的合法結果。" },
   STALE_TURN: { status: 409, message: "接棒已更新，請重新選擇禮物。" },
+  SLOT_RESERVED: {
+    status: 409,
+    message: "這一輪已保留另一格，請回到原格繼續拆封。",
+  },
 };
 
 export async function POST(request: NextRequest) {
@@ -29,7 +39,8 @@ export async function POST(request: NextRequest) {
   }
   const pool = "pool" in body ? body.pool : null;
   const slotNumber = "slotNumber" in body ? body.slotNumber : null;
-  const idempotencyKey = "idempotencyKey" in body ? body.idempotencyKey : null;
+  const stage = "stage" in body ? body.stage : null;
+  const reservationId = "reservationId" in body ? body.reservationId : null;
   const expectedVersion =
     "expectedVersion" in body ? body.expectedVersion : null;
   if (
@@ -37,18 +48,36 @@ export async function POST(request: NextRequest) {
     typeof slotNumber !== "number" ||
     !Number.isSafeInteger(slotNumber) ||
     slotNumber < 1 ||
-    typeof expectedVersion !== "string" ||
-    !/^\d{1,19}$/.test(expectedVersion) ||
-    typeof idempotencyKey !== "string" ||
-    idempotencyKey.length < 16 ||
-    idempotencyKey.length > 100
+    (stage !== "reserve" && stage !== "confirm")
   ) {
     return NextResponse.json({ message: "抽獎欄位不完整。" }, { status: 400 });
+  }
+  const reserveVersion =
+    typeof expectedVersion === "string" && /^\d{1,19}$/.test(expectedVersion)
+      ? expectedVersion
+      : null;
+  const confirmId =
+    typeof reservationId === "string" && drawIdPattern.test(reservationId)
+      ? reservationId
+      : null;
+  if (stage === "reserve" && !reserveVersion)
+    return NextResponse.json({ message: "抽獎欄位不完整。" }, { status: 400 });
+  if (
+    stage === "confirm" &&
+    (!confirmId || !isCompletedTear("cells" in body ? body.cells : null))
+  ) {
+    return NextResponse.json(
+      { message: "拆封尚未達到確認門檻。" },
+      { status: 400 },
+    );
   }
 
   try {
     // The quota follows the shared event, even when visitors have no account or cookie.
-    const limited = await enforceRateLimit("draw", "public-event");
+    const limited = await enforceRateLimit(
+      stage === "reserve" ? "reserve" : "draw",
+      "public-event",
+    );
     if (!limited.success) {
       return NextResponse.json(
         { message: limited.message },
@@ -60,21 +89,33 @@ export async function POST(request: NextRequest) {
         },
       );
     }
+    const headers = { "Cache-Control": "no-store" };
+    if (stage === "reserve") {
+      return NextResponse.json(
+        {
+          reservation: await reserveDraw({
+            pool,
+            slotNumber,
+            expectedVersion: reserveVersion!,
+          }),
+        },
+        { headers },
+      );
+    }
     const principal = getSessionCookie(request)
       ? await getPrincipal(request.headers)
       : null;
-    const result = await executePersistentDraw(
+    await executePersistentDraw(
       {
         pool,
         slotNumber,
-        idempotencyKey,
-        expectedVersion,
+        reservationId: confirmId!,
       },
       principal ?? { id: "public-guest", name: "公開抽獎訪客" },
     );
     return NextResponse.json(
-      { result, state: await getPublicState(pool) },
-      { headers: { "Cache-Control": "no-store" } },
+      { state: await getPublicState(pool) },
+      { headers },
     );
   } catch (error) {
     const code = error instanceof Error ? error.message : "UNKNOWN";

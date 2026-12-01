@@ -78,11 +78,11 @@ components:
 
 ## Overview
 
-The product should feel like a host opening a well loved 1950s Christmas storybook on a projector. The public cover may be theatrical, while the live stage stays legible and calm enough for fifty people to follow. A fixed paper-sculpture tree and gifts appear immediately on warm yellow paper, surrounded by gold light. The interactive signature that follows remains the tactile paper wall: each selected wrapping surface dents, cracks, and finally opens into a portrait frame. Avoid neon, glass effects, glossy photorealistic 3D, generic SaaS cards, and decorations that compete with slot numbers.
+The product should feel like a host opening a well loved 1950s Christmas storybook on a projector. The public cover may be theatrical, while the live stage stays legible and calm enough for fifty people to follow. A fixed paper-sculpture tree and gifts appear immediately on warm yellow paper, surrounded by gold light. The interactive signature that follows remains the tactile paper wall: the selected print moves to the center, then drag gestures pull paper away from the portrait underneath. Avoid neon, glass effects, glossy photorealistic 3D, generic SaaS cards, and decorations that compete with slot numbers.
 
 ## Colors
 
-Cream paper owns most product surfaces. The homepage uses the warm egg-yellow field. Pine and ink carry readable information; berry red is reserved for the primary action and active state. Antique gold is a thin printed accent and particle color, never a low contrast text color. Dusty pink belongs to reveal portraits and small paper scraps.
+Cream paper owns most product surfaces. The homepage uses the warm egg-yellow field. Pine and ink carry readable information; berry red is reserved for the primary action and active state. Antique gold is a thin printed accent and particle color, never a low contrast text color. Paper scraps keep the print on the front and show warm, pale fibers on the back.
 
 The runtime source of truth is `app/globals.css`. DOM components consume its variables directly and the opening scene reads its computed theme colours at runtime. The sculpted objects use warmer local tints for gilding, ivory paper and wood, while lights and paper grain supply variation across faces.
 
@@ -92,13 +92,13 @@ The English cover title uses the locally served Bodoni Moda Italic variable face
 
 ## Layout
 
-The finished cover is an open editorial two-column storybook spread without a framed theater: title and action on the left, the generated 3D tree and gifts on the right. During loading, the candy cane owns the exact center of the viewport. Narrow screens place the tree above the copy so the signature remains in the first viewport. The stage uses one status rail and an open gift wall, not nested cards. Desktop targets ten columns; tablets and phones collapse naturally to five and three or four columns. The wall owns its scroll only when the surrounding product shell requires it; this implementation keeps document scrolling.
+The finished cover is an open editorial two-column storybook spread without a framed theater: title and action on the left, the generated 3D tree and gifts on the right. Narrow screens place the tree above the copy so the signature remains in the first viewport. The stage uses one status rail and an open gift wall, not nested cards. Desktop uses eight columns, tablets use five, and phones use three. The wall owns its scroll only when the surrounding product shell requires it; this implementation keeps document scrolling.
 
 The admin route uses a quieter operations-ledger register: one dark pine navigation rail, one cream working surface, semantic tables, and horizontal health strips. It keeps natural document scrolling; table overflow belongs to each table wrapper rather than the page shell.
 
 ## Elevation & Depth
 
-Depth comes from offset ink shadows, torn-paper overlaps, and one restrained reveal-card shadow. Static controls remain mostly flat. No blur or translucent glass surfaces.
+Depth comes from offset ink shadows, torn-paper overlaps, and a restrained shadow under the lifted wrapping. Static controls remain mostly flat. No blur or translucent glass surfaces.
 
 ## Shapes
 
@@ -108,7 +108,7 @@ Edges are slightly irregular and mostly square. Primary buttons use clipped tick
 
 On `/draw`, gift slots use original printed Christmas illustrations in a mixed-size calendar mosaic. The number stamp stays in the upper-left corner when a box opens. The WebGL shader visualizes pressure and tearing but never advances the draw; the reducer and server response own phase changes. Reveal dialogs use the same close behavior, inert background, focus treatment, and postcard anatomy whether opened from a new draw or replayed from the wall.
 
-Three.js is reserved for four high-value layers: the Christmas tree on the homepage, ambient stage particles, the one active punch surface, and the reveal atmosphere. The gift controls remain semantic DOM buttons. High, standard, and low effect levels adjust DPR and particle/fragment counts; reduced-motion and WebGL fallback paths keep every operation available without spatial animation.
+Three.js is reserved for three visual layers: the Christmas tree on the homepage, ambient stage particles, the active wrapping mesh. The gift controls remain semantic DOM buttons. High, standard, and low effect levels adjust DPR and particle/fragment counts; reduced-motion and WebGL fallback paths keep every operation available without spatial animation.
 
 The cover shows the final tree and gifts immediately, with fixed framing, upper-left light and a twinkling gold orbit. The poster is visible while the 3D scene initializes or when WebGL is unavailable.
 
@@ -122,8 +122,8 @@ Admin status tags use text plus tone, never color alone. The participant and gif
 - Do keep all interactive controls code native and keyboard reachable.
 - Do let pattern and paper texture express the theme.
 - Do lazy-load WebGL and GSAP code and dispose generated textures when a scene unmounts.
-- Do keep the candy flight, colour wash, gold spiral and opacity reveals on one shared timeline with a fixed camera.
-- Do wait for a successful server response before the breaking and reveal phases.
+- Keep the viewport fixed while the selected print travels between its tile and the center.
+- Freeze the existing tear geometry at the coverage threshold, then wait for server confirmation before updating the tile.
 - Do not place decorative imagery over controls or status text.
 - Do not use color as the only state cue.
 - Do not imply that animation decides a draw result.

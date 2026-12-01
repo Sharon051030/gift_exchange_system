@@ -9,6 +9,8 @@ import {
   type RandomIndex,
 } from "./draw-engine";
 import type { DrawResult, Participant } from "./event-types";
+import type { DrawReservation, PublicDrawState } from "./draw-public";
+import { participantPhotoUrl } from "./participant-photo";
 
 export const DEFAULT_EVENT_ID = "christmas-mystery-gift";
 
@@ -108,32 +110,34 @@ async function loadDraws(pool: GiftPool, client: Pool | PoolClient = db) {
   return result.rows.map(drawFromRow);
 }
 
-export async function getPublicState(pool: GiftPool) {
+export async function getPublicState(pool: GiftPool): Promise<PublicDrawState> {
   return withTransaction(async (client) => {
     await client.query(
       "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
     );
-    const result = await client.query<
-      ParticipantRow & {
-        event_name: string;
-        paused: boolean;
-        complete: boolean;
-        version: string;
-        total: number;
-      }
-    >(
+    const result = await client.query<{
+      event_name: string;
+      paused: boolean;
+      complete: boolean;
+      version: string;
+      total: number;
+      reserved_slot: number | null;
+      reserved_count: number | null;
+    }>(
       `SELECT e.name AS event_name, e.paused, ps.complete, ps.version::text AS version,
-              p.id, p.name, p.initials, p.avatar_tone, p.message, false AS has_photo,
+              r.slot_number AS reserved_slot, r.participant_count AS reserved_count,
               (SELECT count(*)::int FROM participants WHERE event_id = e.id) AS total
        FROM events e JOIN pool_states ps ON ps.event_id = e.id
-       JOIN participants p ON p.id = ps.current_participant_id
+       LEFT JOIN draw_reservations r ON r.event_id = ps.event_id AND r.pool = ps.pool
        WHERE e.id = $1 AND ps.pool = $2`,
       [DEFAULT_EVENT_ID, pool],
     );
     const state = result.rows[0];
     if (!state) throw new Error("EVENT_NOT_CONFIGURED");
     const opened = await loadDraws(pool, client);
-    const total = state.complete ? opened.length : state.total;
+    const total = state.complete
+      ? opened.length
+      : (state.reserved_count ?? state.total);
     return {
       eventName: state.event_name,
       pool,
@@ -143,8 +147,11 @@ export async function getPublicState(pool: GiftPool) {
       remaining: total - opened.length,
       complete: state.complete,
       version: state.version,
-      currentDrawer: participantFromRow(state),
-      opened,
+      reservedSlot: state.reserved_slot,
+      opened: opened.map(({ slotNumber, provider }) => ({
+        slotNumber,
+        photoUrl: participantPhotoUrl(provider),
+      })),
     };
   });
 }
@@ -159,82 +166,184 @@ async function lockEvent(client: PoolClient) {
   return result.rows[0];
 }
 
-export async function executePersistentDraw(
-  input: {
-    pool: GiftPool;
-    slotNumber: number;
-    idempotencyKey: string;
-    expectedVersion: string;
-  },
-  actor: { id: string; name: string },
+type DrawSelection = { pool: GiftPool; slotNumber: number };
+type ReservationRow = {
+  id: string;
+  slot_number: number;
+  drawer_id: string;
+  provider_id: string;
+  participant_count: number;
+};
+
+async function loadDrawTurn(client: PoolClient, pool: GiftPool) {
+  const result = await client.query<{
+    paused: boolean;
+    start_participant_id: string;
+    current_participant_id: string;
+    complete: boolean;
+    version: string;
+  }>(
+    `SELECT e.paused, ps.start_participant_id, ps.current_participant_id, ps.complete, ps.version::text AS version
+     FROM pool_states ps JOIN events e ON e.id = ps.event_id
+     WHERE ps.event_id = $1 AND ps.pool = $2`,
+    [DEFAULT_EVENT_ID, pool],
+  );
+  const state = result.rows[0];
+  if (!state) throw new Error("EVENT_NOT_CONFIGURED");
+  return state;
+}
+
+async function loadReservation(client: PoolClient, pool: GiftPool) {
+  return (
+    await client.query<ReservationRow>(
+      "SELECT id, slot_number, drawer_id, provider_id, participant_count FROM draw_reservations WHERE event_id = $1 AND pool = $2",
+      [DEFAULT_EVENT_ID, pool],
+    )
+  ).rows[0];
+}
+
+async function loadDrawnSlots(client: PoolClient, pool: GiftPool) {
+  return (
+    await client.query<{ drawer_id: string; slot_number: number }>(
+      "SELECT drawer_id, slot_number FROM draws WHERE event_id = $1 AND pool = $2 ORDER BY sequence",
+      [DEFAULT_EVENT_ID, pool],
+    )
+  ).rows;
+}
+
+function buildChain(
+  state: Awaited<ReturnType<typeof loadDrawTurn>>,
+  opened: Awaited<ReturnType<typeof loadDrawnSlots>>,
+): ChainSession {
+  return {
+    startParticipantId: state.start_participant_id,
+    currentParticipantId: state.current_participant_id,
+    completedDrawerIds: opened.map((row) => row.drawer_id),
+    complete: state.complete,
+  };
+}
+
+function publicReservation(
+  reserved: ReservationRow,
+  provider: Participant,
+): DrawReservation {
+  const url = participantPhotoUrl(provider);
+  return {
+    id: reserved.id,
+    slotNumber: reserved.slot_number,
+    photoUrl:
+      url && provider.hasPhoto ? `${url}?reservation=${reserved.id}` : url,
+  };
+}
+
+export async function reserveDraw(
+  input: DrawSelection & { expectedVersion: string },
   randomIndex: RandomIndex = (length) => randomInt(length),
 ) {
   return withTransaction(async (client) => {
     await lockEvent(client);
-    const stateResult = await client.query<{
-      paused: boolean;
-      start_participant_id: string;
-      current_participant_id: string;
-      complete: boolean;
-      version: string;
-    }>(
-      `SELECT e.paused, ps.start_participant_id, ps.current_participant_id, ps.complete, ps.version::text AS version
-       FROM pool_states ps JOIN events e ON e.id = ps.event_id
-       WHERE ps.event_id = $1 AND ps.pool = $2`,
-      [DEFAULT_EVENT_ID, input.pool],
-    );
-    const state = stateResult.rows[0];
-    if (!state) throw new Error("EVENT_NOT_CONFIGURED");
-
-    const existing = await client.query<DrawRow>(
-      `${drawSelect} WHERE d.event_id = $1 AND d.pool = $2 AND d.idempotency_key = $3`,
-      [DEFAULT_EVENT_ID, input.pool, input.idempotencyKey],
-    );
-    if (existing.rows[0]) {
-      if (
-        existing.rows[0].fingerprint !== `${input.pool}:${input.slotNumber}`
-      ) {
-        throw new Error("IDEMPOTENCY_KEY_REUSED");
-      }
-      return drawFromRow(existing.rows[0]);
-    }
-
+    const state = await loadDrawTurn(client, input.pool);
     if (state.paused) throw new Error("EVENT_PAUSED");
     if (state.complete) throw new Error("CHAIN_COMPLETE");
-    if (state.version !== input.expectedVersion) throw new Error("STALE_TURN");
-    if (!Number.isSafeInteger(input.slotNumber) || input.slotNumber < 1) {
-      throw new Error("INVALID_SLOT");
+
+    const reserved = await loadReservation(client, input.pool);
+    if (reserved && reserved.slot_number !== input.slotNumber)
+      throw new Error("SLOT_RESERVED");
+    const participants = await loadParticipants(client);
+    if (reserved) {
+      const provider = participants.find(
+        (participant) => participant.id === reserved.provider_id,
+      );
+      if (!provider) throw new Error("EVENT_DATA_INVALID");
+      return publicReservation(reserved, provider);
     }
 
-    const participants = await loadParticipants(client);
-    if (input.slotNumber > participants.length) throw new Error("INVALID_SLOT");
-    const openedResult = await client.query<{
-      drawer_id: string;
-      provider_id: string;
-      slot_number: number;
-    }>(
-      `SELECT drawer_id, provider_id, slot_number FROM draws
-       WHERE event_id = $1 AND pool = $2 ORDER BY sequence`,
-      [DEFAULT_EVENT_ID, input.pool],
-    );
-    if (openedResult.rows.some((row) => row.slot_number === input.slotNumber)) {
+    if (state.version !== input.expectedVersion) throw new Error("STALE_TURN");
+    if (input.slotNumber < 1 || input.slotNumber > participants.length)
+      throw new Error("INVALID_SLOT");
+    if (participants.length < 2) throw new Error("NO_LEGAL_PROVIDER");
+    const opened = await loadDrawnSlots(client, input.pool);
+    if (opened.some((row) => row.slot_number === input.slotNumber))
       throw new Error("SLOT_ALREADY_OPENED");
-    }
-    const participantIds = participants.map((participant) => participant.id);
-    const chain: ChainSession = {
-      startParticipantId: state.start_participant_id,
-      currentParticipantId: state.current_participant_id,
-      completedDrawerIds: openedResult.rows.map((row) => row.drawer_id),
-      complete: state.complete,
-    };
-    const providerId = chooseProviderId(participantIds, chain, randomIndex);
-    const drawer = participants.find(
-      (p) => p.id === chain.currentParticipantId,
+    const chain = buildChain(state, opened);
+    const providerId = chooseProviderId(
+      participants.map((participant) => participant.id),
+      chain,
+      randomIndex,
     );
-    const provider = participants.find((p) => p.id === providerId);
+    const provider = participants.find(
+      (participant) => participant.id === providerId,
+    );
+    if (!provider) throw new Error("EVENT_DATA_INVALID");
+    const reservation: ReservationRow = {
+      id: randomUUID(),
+      slot_number: input.slotNumber,
+      drawer_id: state.current_participant_id,
+      provider_id: provider.id,
+      participant_count: participants.length,
+    };
+    await client.query(
+      `INSERT INTO draw_reservations (event_id, pool, id, slot_number, drawer_id, provider_id, participant_count)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        DEFAULT_EVENT_ID,
+        input.pool,
+        reservation.id,
+        reservation.slot_number,
+        reservation.drawer_id,
+        reservation.provider_id,
+        reservation.participant_count,
+      ],
+    );
+    return publicReservation(reservation, provider);
+  });
+}
+
+export async function executePersistentDraw(
+  input: DrawSelection & { reservationId: string },
+  actor: { id: string; name: string },
+) {
+  return withTransaction(async (client) => {
+    await lockEvent(client);
+    const existing = await client.query<DrawRow>(
+      `${drawSelect} WHERE d.event_id = $1 AND d.pool = $2 AND d.idempotency_key = $3`,
+      [DEFAULT_EVENT_ID, input.pool, input.reservationId],
+    );
+    if (existing.rows[0]) {
+      if (existing.rows[0].slot_number !== input.slotNumber)
+        throw new Error("IDEMPOTENCY_KEY_REUSED");
+      return drawFromRow(existing.rows[0]);
+    }
+    const state = await loadDrawTurn(client, input.pool);
+    if (state.paused) throw new Error("EVENT_PAUSED");
+    if (state.complete) throw new Error("CHAIN_COMPLETE");
+    const reservation = await loadReservation(client, input.pool);
+    if (
+      !reservation ||
+      reservation.id !== input.reservationId ||
+      reservation.slot_number !== input.slotNumber ||
+      reservation.drawer_id !== state.current_participant_id
+    ) {
+      throw new Error("STALE_TURN");
+    }
+
+    const participants = (await loadParticipants(client)).slice(
+      0,
+      reservation.participant_count,
+    );
+    const openedResult = await loadDrawnSlots(client, input.pool);
+    const participantIds = participants.map((participant) => participant.id);
+    const chain = buildChain(state, openedResult);
+    const providerId = reservation.provider_id;
+    const drawer = participants.find(
+      (participant) => participant.id === chain.currentParticipantId,
+    );
+    const provider = participants.find(
+      (participant) => participant.id === providerId,
+    );
     if (!drawer || !provider) throw new Error("EVENT_DATA_INVALID");
     const nextChain = advanceChain(participantIds, chain, providerId);
-    const sequence = openedResult.rows.length + 1;
+    const sequence = openedResult.length + 1;
     const id = `${input.pool}-${String(sequence).padStart(2, "0")}-${randomUUID().slice(0, 8)}`;
     const inserted = await client.query<{ created_at: Date }>(
       `INSERT INTO draws
@@ -249,7 +358,7 @@ export async function executePersistentDraw(
         input.slotNumber,
         drawer.id,
         provider.id,
-        input.idempotencyKey,
+        input.reservationId,
         `${input.pool}:${input.slotNumber}`,
         actor.id,
       ],
@@ -264,6 +373,10 @@ export async function executePersistentDraw(
         nextChain.currentParticipantId,
         nextChain.complete,
       ],
+    );
+    await client.query(
+      "DELETE FROM draw_reservations WHERE event_id = $1 AND pool = $2",
+      [DEFAULT_EVENT_ID, input.pool],
     );
     await writeAudit(
       client,
@@ -339,14 +452,18 @@ export async function addParticipant(
 export async function getParticipantPhoto(
   id: string,
   includeUnrevealed = false,
+  reservationId: string | null = null,
 ) {
   const result = await db.query<{ photo_webp: Buffer }>(
     `SELECT p.photo_webp FROM participants p
      WHERE p.event_id = $1 AND p.id = $2 AND p.photo_webp IS NOT NULL
        AND ($3 OR EXISTS (
          SELECT 1 FROM draws d WHERE d.event_id = p.event_id AND d.provider_id = p.id
+       ) OR EXISTS (
+         SELECT 1 FROM draw_reservations r
+         WHERE r.event_id = p.event_id AND r.provider_id = p.id AND r.id = $4::uuid
        ))`,
-    [DEFAULT_EVENT_ID, id, includeUnrevealed],
+    [DEFAULT_EVENT_ID, id, includeUnrevealed, reservationId],
   );
   return result.rows[0]?.photo_webp;
 }
@@ -390,6 +507,9 @@ export async function resetEvent(
       "DELETE FROM draws WHERE event_id = $1 RETURNING id",
       [DEFAULT_EVENT_ID],
     );
+    await client.query("DELETE FROM draw_reservations WHERE event_id = $1", [
+      DEFAULT_EVENT_ID,
+    ]);
     await client.query(
       `UPDATE pool_states
        SET current_participant_id = start_participant_id,

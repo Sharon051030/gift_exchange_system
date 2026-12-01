@@ -12,10 +12,29 @@
 }
 
 .draw-stage .status-rail {
+  grid-template-columns: minmax(220px, 1.4fr) auto auto auto;
   min-height: 64px;
   background: #fbf5e8;
   border-bottom: 3px double var(--draw-pine);
   box-shadow: none;
+}
+
+@media (max-width: 1180px) and (min-width: 821px) {
+  .draw-stage .status-fact:nth-of-type(2) {
+    grid-column: 3;
+    grid-row: 1;
+    border-top: 0;
+    min-width: 100px;
+  }
+  .draw-stage .rail-actions {
+    grid-column: 4;
+  }
+}
+
+@media (max-width: 820px) {
+  .draw-stage .status-rail {
+    grid-template-columns: 1fr;
+  }
 }
 
 .draw-stage .stage-brand {
@@ -128,22 +147,6 @@
   object-position: 85% 43%;
 }
 
-.draw-stage .hit-1 .mosaic-cover {
-  transform: scale(0.97);
-}
-.draw-stage .hit-2 .mosaic-cover,
-.draw-stage .draw-pending .mosaic-cover {
-  transform: scale(0.94) rotate(-0.8deg);
-}
-.draw-stage .breaking .mosaic-cover {
-  animation: mosaic-paper-peel 720ms ease-in both;
-}
-
-.draw-stage .hit-2 .crack {
-  filter: drop-shadow(9px 11px 0 var(--ink)) drop-shadow(-7px 8px 0 var(--ink));
-  transform: scale(1.3) rotate(5deg);
-}
-
 .draw-stage .draw-mosaic .gift-slot.opened {
   display: block;
   background: var(--draw-pine);
@@ -165,15 +168,9 @@
   outline: none;
 }
 
-.draw-stage .slot-avatar img,
-.draw-stage .portrait img {
+.draw-stage .slot-avatar img {
   object-fit: cover;
   object-position: center 39%;
-}
-
-.draw-stage .portrait {
-  position: relative;
-  overflow: hidden;
 }
 
 @keyframes mosaic-place {
@@ -184,17 +181,6 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes mosaic-paper-peel {
-  30% {
-    opacity: 1;
-    transform: perspective(360px) rotateX(-17deg) scale(0.98);
-  }
-  to {
-    opacity: 0;
-    transform: perspective(360px) translateY(-22%) rotateX(-74deg) scale(1.07);
   }
 }
 
@@ -227,10 +213,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .draw-stage .draw-mosaic-cell,
-  .draw-stage .gift-slot.breaking,
-  .draw-stage .gift-slot.draw-pending,
-  .draw-stage .breaking .mosaic-cover {
+  .draw-stage .draw-mosaic-cell {
     animation: none;
   }
   .draw-stage .draw-mosaic .gift-slot,
@@ -238,10 +221,197 @@
     transition: none;
   }
   .draw-stage .draw-mosaic .gift-slot:not(:disabled):hover,
-  .draw-stage .draw-mosaic .gift-slot:focus-visible,
-  .draw-stage .hit-1 .mosaic-cover,
-  .draw-stage .hit-2 .mosaic-cover,
-  .draw-stage .draw-pending .mosaic-cover {
+  .draw-stage .draw-mosaic .gift-slot:focus-visible {
     transform: none;
+  }
+}
+
+.paper-dialog {
+  position: fixed;
+  z-index: 120;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  color: #fff3d5;
+}
+
+.paper-backdrop {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #181510cd;
+  backdrop-filter: blur(4px);
+  animation: paper-dim-in 300ms ease both;
+}
+
+.paper-dialog.is-closing .paper-backdrop {
+  animation: paper-dim-out 320ms ease both;
+}
+
+.paper-gift {
+  position: relative;
+  width: min(76vw, 540px, calc(57svh * var(--paper-ratio)));
+  aspect-ratio: var(--paper-ratio);
+  background: #ab936b;
+  box-shadow:
+    0 12px 36px #0f0b06b8,
+    0 3px 3px #0f0b06e0;
+  border-radius: 2px;
+  isolation: isolate;
+}
+
+.paper-content {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #efe3ca;
+  border-radius: inherit;
+}
+
+.paper-content img,
+.paper-cover-still {
+  object-fit: cover;
+  object-position: center;
+  user-select: none;
+  pointer-events: none;
+}
+
+.paper-content img {
+  object-position: center 36%;
+}
+
+.paper-render {
+  position: absolute;
+  top: -36%;
+  left: -36%;
+  width: 172%;
+  height: 172%;
+  pointer-events: none;
+  filter: drop-shadow(2px 4px 3px #211708a1);
+}
+
+.paper-render[hidden] {
+  display: none;
+}
+
+.paper-pointer {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  user-select: none;
+}
+
+.paper-pointer.can-tear {
+  cursor: grab;
+}
+
+.paper-pointer.can-tear:active {
+  cursor: grabbing;
+}
+
+.paper-close,
+.paper-instructions button {
+  min-height: 44px;
+  padding: 7px 12px;
+  border: 1px solid #edd7a9b8;
+  border-radius: 3px;
+  color: #fff3d5;
+  background: #3a2f24e8;
+  font: 700 0.86rem/1.15 var(--font-body);
+}
+
+.paper-close {
+  position: absolute;
+  z-index: 2;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  display: grid;
+  width: 44px;
+  place-items: center;
+}
+
+.paper-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+.paper-instructions {
+  position: absolute;
+  z-index: 2;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  width: min(440px, calc(100% - 24px));
+  padding: 8px 10px;
+  text-align: center;
+  background: #271f17e8;
+  border: 1px solid #edd7a957;
+  border-radius: 4px;
+}
+
+.paper-instructions p {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.paper-instructions p[role="alert"] {
+  margin-bottom: 6px;
+}
+
+.paper-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 5px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-progress-row progress {
+  width: min(40vw, 174px);
+  height: 0.52rem;
+  accent-color: #f2c875;
+}
+
+.paper-progress-row button:disabled {
+  opacity: 0.68;
+}
+
+.paper-dialog.is-closing .paper-instructions,
+.paper-dialog.is-closing .paper-close {
+  visibility: hidden;
+}
+
+.draw-stage .gift-slot.paper-lifted {
+  visibility: hidden;
+}
+
+.draw-stage .gift-slot.paper-reserved {
+  outline: 2px solid var(--draw-red);
+  outline-offset: 3px;
+}
+
+@keyframes paper-dim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes paper-dim-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-backdrop,
+  .paper-dialog.is-closing .paper-backdrop {
+    animation: none;
   }
 }

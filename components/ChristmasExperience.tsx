@@ -6,32 +6,20 @@ import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
-  useReducer,
   useRef,
   useState,
   type CSSProperties,
 } from "react";
-import type { DrawResult, Participant } from "@/lib/demo-store";
+import type {
+  DrawReservation,
+  PublicDrawState,
+  PublicGift,
+} from "@/lib/draw-public";
 import type { GiftPool } from "@/lib/draw-engine";
 import { buildGiftMosaic } from "@/lib/draw-mosaic";
-import { participantPhotoUrl } from "@/lib/participant-photo";
-import {
-  INITIAL_INTERACTION,
-  interactionReducer,
-  tapCountFor,
-} from "@/lib/experience-machine";
-import {
-  CloseIcon,
-  ExpandIcon,
-  GiftIcon,
-  PauseIcon,
-  PlayIcon,
-  VolumeIcon,
-} from "./Icons";
-import {
-  useVisualPreferences,
-  type QualityLevel,
-} from "./three/visual-preferences";
+import { PaperGiftDialog } from "./PaperGiftDialog";
+import { ExpandIcon, GiftIcon, PauseIcon, PlayIcon, VolumeIcon } from "./Icons";
+import { useVisualPreferences } from "./three/visual-preferences";
 
 const StageAtmosphere = dynamic(
   () =>
@@ -40,72 +28,18 @@ const StageAtmosphere = dynamic(
     ),
   { ssr: false },
 );
-const PunchThreeEffect = dynamic(
-  () =>
-    import("./three/ChristmasThreeScene").then(
-      (module) => module.PunchThreeEffect,
-    ),
-  { ssr: false },
-);
-const RevealAtmosphere = dynamic(
-  () =>
-    import("./three/ChristmasThreeScene").then(
-      (module) => module.RevealAtmosphere,
-    ),
-  { ssr: false },
-);
-
-type EventState = {
-  eventName: string;
-  pool: GiftPool;
-  paused: boolean;
-  total: number;
-  openedCount: number;
-  remaining: number;
-  complete: boolean;
-  version: string;
-  currentDrawer: Participant;
-  opened: DrawResult[];
-  canControl: boolean;
-};
-
+type EventState = PublicDrawState & { canControl: boolean };
 type LoadStatus = "loading" | "ready" | "error";
-
 const COVER_ORDER = [1, 7, 9, 2, 5, 6, 8, 4, 3, 9, 1, 2, 7];
 
-function GiftPortrait({
-  participant,
-  className,
-  portraitOnly = false,
-}: {
-  participant: Participant;
-  className: string;
-  portraitOnly?: boolean;
-}) {
-  const src = participantPhotoUrl(participant);
-  return (
-    <span
-      className={`${className} tone-${participant.avatarTone}`}
-      aria-hidden="true"
-    >
-      {src ? (
-        <Image
-          src={src}
-          alt=""
-          fill
-          unoptimized={participant.hasPhoto}
-          sizes="(max-width: 650px) 67vw, 28vw"
-        />
-      ) : portraitOnly ? null : (
-        participant.initials
-      )}
-    </span>
-  );
-}
 function usePaperSound(enabled: boolean) {
+  const lastSound = useRef(-Infinity);
   return useCallback(
     (kind: "tap" | "reveal") => {
       if (!enabled || typeof window === "undefined") return;
+      const now = performance.now();
+      if (kind === "tap" && now - lastSound.current < 85) return;
+      lastSound.current = now;
       const AudioContextCtor =
         window.AudioContext ??
         (window as typeof window & { webkitAudioContext?: typeof AudioContext })
@@ -146,48 +80,25 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
   const [eventState, setEventState] = useState<EventState | null>(null);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>("loading");
   const [errorMessage, setErrorMessage] = useState("");
-  const [interaction, dispatchInteraction] = useReducer(
-    interactionReducer,
-    INITIAL_INTERACTION,
-  );
+  const [selection, setSelection] = useState<{
+    slot: number;
+    origin: DOMRect;
+    opened?: PublicGift;
+  } | null>(null);
+  const [reservation, setReservation] = useState<DrawReservation | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [complete, setComplete] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [pauseBusy, setPauseBusy] = useState(false);
-  const requestKeyRef = useRef("");
-  const pendingDrawRef = useRef(false);
+  const requesting = useRef(false);
+  const selectionRef = useRef(false);
   const pendingLoadRef = useRef<AbortController | null>(null);
-  const revealTimerRef = useRef<number | null>(null);
+  const finishedCells = useRef<number[] | null>(null);
+  const refreshOnClose = useRef(false);
   const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const playSound = usePaperSound(soundEnabled);
   const { quality, reducedMotion, webglAvailable } = useVisualPreferences();
-
-  const activeSlot = interaction.slotNumber;
-  const tapCount = tapCountFor(interaction.phase);
-  const committing = interaction.phase === "draw-pending";
-  const revealVisible =
-    interaction.phase === "reveal" || interaction.phase === "closing";
-
-  useEffect(
-    () => () => {
-      if (revealTimerRef.current !== null) {
-        window.clearTimeout(revealTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (interaction.phase !== "breaking") return;
-    revealTimerRef.current = window.setTimeout(
-      () => dispatchInteraction({ type: "SHOW_REVEAL" }),
-      reducedMotion ? 20 : 760,
-    );
-    return () => {
-      if (revealTimerRef.current !== null) {
-        window.clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = null;
-      }
-    };
-  }, [interaction.phase, reducedMotion]);
 
   const loadState = useCallback(async (selectedPool: GiftPool) => {
     pendingLoadRef.current?.abort();
@@ -224,22 +135,8 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
     };
   }, [initialPool, loadState]);
 
-  function resetInteraction() {
-    dispatchInteraction({ type: "RESET" });
-    requestKeyRef.current = "";
-  }
-
   function choosePool(nextPool: GiftPool) {
-    if (
-      nextPool === pool ||
-      pendingDrawRef.current ||
-      interaction.phase === "draw-pending" ||
-      interaction.phase === "breaking" ||
-      revealVisible
-    ) {
-      return;
-    }
-    resetInteraction();
+    if (nextPool === pool || selectionRef.current) return;
     setPool(nextPool);
     window.history.replaceState(
       null,
@@ -249,85 +146,119 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
     void loadState(nextPool);
   }
 
-  async function submitDraw(slotNumber: number) {
-    if (!eventState || pendingDrawRef.current) return;
-    pendingDrawRef.current = true;
-    setErrorMessage("");
+  async function sendDraw(payload: object) {
+    const response = await fetch("/api/draws", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(14000),
+      body: JSON.stringify({ pool, ...payload }),
+    });
+    const data = (await response.json()) as {
+      message?: string;
+      reservation?: DrawReservation;
+      state?: PublicDrawState;
+    };
+    if (!response.ok) {
+      refreshOnClose.current ||= response.status === 409;
+      throw new Error(data.message ?? "抽獎暫時無法連線，請重試。");
+    }
+    return data;
+  }
+
+  async function reserve(slot: number) {
+    if (requesting.current || !eventState) return;
+    requesting.current = true;
+    setPending(true);
+    setFailure("");
     try {
-      const response = await fetch("/api/draws", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          pool,
-          slotNumber,
-          idempotencyKey: requestKeyRef.current,
-          expectedVersion: eventState.version,
-        }),
+      const payload = await sendDraw({
+        stage: "reserve",
+        slotNumber: slot,
+        expectedVersion: eventState.version,
       });
-      const payload = (await response.json()) as {
-        message?: string;
-        result?: DrawResult;
-        state?: Omit<EventState, "canControl">;
-      };
-      if (response.status === 409) {
-        resetInteraction();
-        await loadState(pool);
-        setErrorMessage(payload.message ?? "接棒已更新，請重新選擇禮物。");
-        return;
-      }
-      if (!response.ok || !payload.result || !payload.state) {
-        throw new Error(payload.message ?? "目前無法確認驚喜，請重試。");
-      }
-      setEventState({ ...payload.state, canControl: eventState.canControl });
-      dispatchInteraction({ type: "DRAW_CONFIRMED", draw: payload.result });
-      playSound("reveal");
+      if (!payload.reservation) throw new Error("暫時無法準備禮物，請重試。");
+      setReservation(payload.reservation);
+      setEventState((state) =>
+        state ? { ...state, reservedSlot: slot } : state,
+      );
     } catch (error) {
-      dispatchInteraction({ type: "FAIL" });
-      setErrorMessage(
-        error instanceof Error ? error.message : "目前無法確認驚喜，請重試。",
+      refreshOnClose.current = true;
+      setFailure(
+        error instanceof Error && error.name !== "TimeoutError"
+          ? error.message
+          : "暫時無法準備禮物，請重試。",
       );
     } finally {
-      pendingDrawRef.current = false;
+      requesting.current = false;
+      setPending(false);
     }
   }
 
-  function handleSlot(slotNumber: number, trigger: HTMLButtonElement) {
+  async function confirm(cells: number[]) {
+    if (requesting.current || !reservation) return;
+    finishedCells.current = cells;
+    requesting.current = true;
+    setPending(true);
+    setFailure("");
+    try {
+      const payload = await sendDraw({
+        stage: "confirm",
+        slotNumber: reservation.slotNumber,
+        reservationId: reservation.id,
+        cells,
+      });
+      if (!payload.state) throw new Error("目前無法確認結果，請重試。");
+      setEventState((previous) => ({
+        ...payload.state!,
+        canControl: previous?.canControl ?? false,
+      }));
+      setComplete(true);
+      playSound("reveal");
+    } catch (error) {
+      refreshOnClose.current = true;
+      setFailure(
+        error instanceof Error && error.name !== "TimeoutError"
+          ? error.message
+          : "目前無法確認結果，請重試。",
+      );
+    } finally {
+      requesting.current = false;
+      setPending(false);
+    }
+  }
+
+  function handleSlot(slot: number, trigger: HTMLButtonElement) {
+    if (!eventState || selectionRef.current || requesting.current) return;
+    const opened = eventState.opened.find((gift) => gift.slotNumber === slot);
     if (
-      !eventState ||
-      pendingDrawRef.current ||
-      interaction.phase === "draw-pending" ||
-      interaction.phase === "breaking" ||
-      revealVisible
-    ) {
+      !opened &&
+      (eventState.paused ||
+        eventState.complete ||
+        (eventState.reservedSlot !== null && eventState.reservedSlot !== slot))
+    )
       return;
-    }
-    const opened = eventState.opened.find(
-      (draw) => draw.slotNumber === slotNumber,
-    );
+    selectionRef.current = true;
     lastTriggerRef.current = trigger;
-    if (opened) {
-      dispatchInteraction({ type: "REPLAY", draw: opened });
-      return;
-    }
-    if (eventState.paused || eventState.complete) return;
-    if (activeSlot !== null && activeSlot !== slotNumber) return;
-    if (interaction.phase === "ready") {
-      requestKeyRef.current = crypto.randomUUID();
-      dispatchInteraction({ type: "SELECT", slotNumber });
-      playSound("tap");
-      return;
-    }
-    if (interaction.phase === "hit-1") {
-      dispatchInteraction({ type: "HIT_AGAIN" });
-      playSound("tap");
-      return;
-    }
-    if (interaction.phase === "hit-2") {
-      dispatchInteraction({ type: "REQUEST_DRAW" });
-      void submitDraw(slotNumber);
-    }
+    refreshOnClose.current = false;
+    setComplete(false);
+    setReservation(null);
+    finishedCells.current = null;
+    setFailure("");
+    setSelection({ slot, origin: trigger.getBoundingClientRect(), opened });
+    if (!opened) void reserve(slot);
+  }
+
+  function closeGift() {
+    selectionRef.current = false;
+    setSelection(null);
+    setReservation(null);
+    setFailure("");
+    const trigger = lastTriggerRef.current;
+    if (refreshOnClose.current) void loadState(pool);
+    else
+      window.requestAnimationFrame(() =>
+        trigger?.focus({ preventScroll: true }),
+      );
   }
 
   async function togglePause() {
@@ -352,7 +283,6 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
       setEventState((current) =>
         current ? { ...current, paused: payload.paused! } : current,
       );
-      if (payload.paused) resetInteraction();
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : "暫停狀態無法更新。",
@@ -369,19 +299,6 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
     } catch {
       setErrorMessage("瀏覽器目前無法切換全螢幕。");
     }
-  }
-
-  function closeReveal() {
-    if (!revealVisible) return;
-    dispatchInteraction({ type: "CLOSE" });
-    revealTimerRef.current = window.setTimeout(
-      () => {
-        const trigger = lastTriggerRef.current;
-        resetInteraction();
-        window.requestAnimationFrame(() => trigger?.focus());
-      },
-      reducedMotion ? 20 : 220,
-    );
   }
 
   if (loadStatus !== "ready" || !eventState) {
@@ -421,7 +338,7 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
       {webglAvailable ? (
         <StageAtmosphere quality={quality} reducedMotion={reducedMotion} />
       ) : null}
-      <div className="stage-shell" inert={revealVisible ? true : undefined}>
+      <div className="stage-shell" inert={selection ? true : undefined}>
         <header className="status-rail">
           <Link className="stage-brand" href="/" aria-label="返回交換禮物首頁">
             <span className="brand-sprig" aria-hidden="true">
@@ -448,10 +365,6 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
               <GiftIcon />
               壞禮物
             </button>
-          </div>
-          <div className="status-fact">
-            <span>目前抽獎者</span>
-            <strong>{eventState.currentDrawer.name}</strong>
           </div>
           <div className="status-fact">
             <span>已揭曉</span>
@@ -500,14 +413,8 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
           <div className="turn-instruction" aria-live="polite">
             {eventState.complete
               ? "本獎池已完成完整接棒循環"
-              : activeSlot
-                ? interaction.phase === "breaking"
-                  ? `第 ${activeSlot} 格：包裝正式破裂`
-                  : interaction.phase === "draw-pending"
-                    ? `第 ${activeSlot} 格：正在向伺服器確認結果`
-                    : interaction.draw
-                      ? `第 ${activeSlot} 格：已揭曉`
-                      : `第 ${activeSlot} 格：已戳 ${tapCount} / 3 次`
+              : eventState.reservedSlot
+                ? `請繼續拆開第 ${eventState.reservedSlot} 格`
                 : `還有 ${eventState.remaining} 份驚喜等待揭曉`}
           </div>
         </section>
@@ -533,7 +440,6 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
 
         {eventState.complete ? (
           <section className="complete-card" role="status">
-            <p>Merry Christmas</p>
             <h2>{pool === "good" ? "好禮物" : "壞禮物"}接棒完成</h2>
             <span>{eventState.total} 位參加者都已完成，循環回到起點。</span>
           </section>
@@ -543,27 +449,13 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
           className="gift-wall draw-mosaic"
           key={eventState.pool}
           aria-label={`${pool === "good" ? "好禮物" : "壞禮物"}格子牆`}
-          aria-busy={committing}
         >
           {Array.from({ length: eventState.total }, (_, index) => {
             const slotNumber = index + 1;
-            const isActive = activeSlot === slotNumber;
-            const breaking = isActive && interaction.phase === "breaking";
-            const opened = breaking ? undefined : openedBySlot.get(slotNumber);
+            const isActive = selection?.slot === slotNumber;
+            const opened = openedBySlot.get(slotNumber);
             const cover = COVER_ORDER[index % COVER_ORDER.length];
-            const lockedByOther = activeSlot !== null && !isActive;
-            const slotState = opened
-              ? "opened"
-              : isActive
-                ? interaction.phase
-                : "unopened";
-            const showPunchEffect =
-              webglAvailable &&
-              isActive &&
-              (interaction.phase === "hit-1" ||
-                interaction.phase === "hit-2" ||
-                interaction.phase === "draw-pending" ||
-                interaction.phase === "breaking");
+            const isReserved = eventState.reservedSlot === slotNumber;
             const position = {
               "--wide-column": desktopMosaic[index].column,
               "--wide-row": desktopMosaic[index].row,
@@ -581,30 +473,34 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
               >
                 <button
                   type="button"
-                  className={`gift-slot ${slotState}`}
+                  className={`gift-slot ${opened ? "opened" : "unopened"}${isActive ? " paper-lifted" : ""}${isReserved ? " paper-reserved" : ""}`}
                   disabled={
                     !opened &&
                     (eventState.paused ||
                       eventState.complete ||
-                      lockedByOther ||
-                      committing ||
-                      interaction.phase === "breaking")
+                      (eventState.reservedSlot !== null && !isReserved))
                   }
                   aria-label={
                     opened
-                      ? `第 ${slotNumber} 格，已揭曉 ${opened.provider.name}，按下可重播`
-                      : `第 ${slotNumber} 格，${isActive ? `已戳 ${tapCount} 次` : "未開啟"}`
+                      ? `第 ${slotNumber} 格，已揭曉的照片`
+                      : `第 ${slotNumber} 格，${isReserved ? "繼續拆封" : "未開啟"}`
                   }
                   onClick={(event) =>
                     handleSlot(slotNumber, event.currentTarget)
                   }
                 >
                   {opened ? (
-                    <GiftPortrait
-                      participant={opened.provider}
-                      className="slot-avatar"
-                      portraitOnly
-                    />
+                    <span className="slot-avatar" aria-hidden="true">
+                      {opened.photoUrl ? (
+                        <Image
+                          src={opened.photoUrl}
+                          alt=""
+                          fill
+                          unoptimized
+                          sizes="(max-width:600px) 67vw, 28vw"
+                        />
+                      ) : null}
+                    </span>
                   ) : (
                     <>
                       <span className="slot-number" aria-hidden="true">
@@ -622,28 +518,6 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
                           sizes="(max-width: 600px) 67vw, (max-width: 1050px) 40vw, 25vw"
                         />
                       </span>
-                      {!webglAvailable && isActive ? (
-                        <span className="crack" aria-hidden="true" />
-                      ) : null}
-                      {showPunchEffect ? (
-                        <PunchThreeEffect
-                          phase={
-                            interaction.phase as
-                              "hit-1" | "hit-2" | "draw-pending" | "breaking"
-                          }
-                          quality={quality}
-                          reducedMotion={reducedMotion}
-                        />
-                      ) : null}
-                      {interaction.phase === "draw-pending" && isActive ? (
-                        <span className="slot-status">向伺服器確認中</span>
-                      ) : interaction.phase === "breaking" && isActive ? (
-                        <span className="slot-status">驚喜揭曉</span>
-                      ) : isActive ? (
-                        <span className="slot-status">
-                          再戳 {3 - tapCount} 次
-                        </span>
-                      ) : null}
                     </>
                   )}
                 </button>
@@ -652,169 +526,37 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
           })}
         </section>
 
-        {activeSlot !== null &&
-        interaction.phase !== "draw-pending" &&
-        interaction.phase !== "breaking" &&
-        !revealVisible ? (
-          <div className="punch-controls" role="status">
-            <span>已選第 {activeSlot} 格，其他格子暫時鎖定。</span>
-            <button type="button" onClick={resetInteraction}>
-              換一份
-            </button>
-          </div>
-        ) : null}
-
         <footer className="stage-footer">
           <span>展示資料 · 結果由伺服器決定</span>
           {reducedMotion ? <span>系統已依偏好減少動態效果</span> : null}
         </footer>
       </div>
 
-      {interaction.draw && revealVisible ? (
-        <RevealDialog
-          draw={interaction.draw}
-          closing={interaction.phase === "closing"}
-          onClose={closeReveal}
-          quality={quality}
+      {selection ? (
+        <PaperGiftDialog
+          key={selection.slot}
+          selection={{
+            origin: selection.origin,
+            cover: `/assets/draw/cover-${COVER_ORDER[(selection.slot - 1) % COVER_ORDER.length]}.webp`,
+            photo: selection.opened?.photoUrl ?? reservation?.photoUrl ?? null,
+            opened: !!selection.opened,
+          }}
+          ready={!!reservation}
+          pending={pending}
+          complete={complete}
+          failure={failure}
+          webgl={webglAvailable}
           reducedMotion={reducedMotion}
-          webglAvailable={webglAvailable}
+          onClose={closeGift}
+          onRetry={() =>
+            finishedCells.current
+              ? void confirm(finishedCells.current)
+              : void reserve(selection.slot)
+          }
+          onComplete={(cells) => void confirm(cells)}
+          onTear={() => playSound("tap")}
         />
       ) : null}
     </main>
-  );
-}
-
-function RevealDialog({
-  draw,
-  closing,
-  onClose,
-  quality,
-  reducedMotion,
-  webglAvailable,
-}: {
-  draw: DrawResult;
-  closing: boolean;
-  onClose: () => void;
-  quality: QualityLevel;
-  reducedMotion: boolean;
-  webglAvailable: boolean;
-}) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    closeRef.current?.focus();
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (event.key !== "Tab" || !dialogRef.current) return;
-      const focusable = Array.from(
-        dialogRef.current.querySelectorAll<HTMLElement>(
-          "button, [href], [tabindex]:not([tabindex='-1'])",
-        ),
-      ).filter((element) => !element.hasAttribute("disabled"));
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
-
-  useEffect(() => {
-    if (reducedMotion || !cardRef.current) return;
-    let cancelled = false;
-    let cleanup: (() => void) | undefined;
-    void import("gsap").then(({ gsap }) => {
-      if (cancelled || !cardRef.current) return;
-      const context = gsap.context(() => {
-        const timeline = gsap.timeline({ defaults: { ease: "power3.out" } });
-        timeline
-          .fromTo(
-            cardRef.current,
-            { opacity: 0, y: 34, rotateY: -12, scale: 0.94 },
-            { opacity: 1, y: 0, rotateY: 0, scale: 1, duration: 0.62 },
-          )
-          .fromTo(
-            ".postcard-photo",
-            { rotateY: 88, x: -34 },
-            { rotateY: 0, x: 0, duration: 0.64 },
-            "-=0.38",
-          )
-          .fromTo(
-            ".postcard-copy > *",
-            { opacity: 0, y: 12 },
-            { opacity: 1, y: 0, duration: 0.32, stagger: 0.065 },
-            "-=0.28",
-          );
-      }, dialogRef);
-      cleanup = () => context.revert();
-    });
-    return () => {
-      cancelled = true;
-      cleanup?.();
-    };
-  }, [reducedMotion]);
-
-  return (
-    <div
-      className={`reveal-backdrop ${closing ? "is-closing" : ""}`}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      {webglAvailable ? (
-        <RevealAtmosphere quality={quality} reducedMotion={reducedMotion} />
-      ) : null}
-      <div
-        className="reveal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reveal-name"
-        aria-describedby="reveal-message"
-        ref={dialogRef}
-      >
-        <div className="reveal-card-inner" ref={cardRef}>
-          <button
-            ref={closeRef}
-            className="dialog-close"
-            type="button"
-            aria-label="關閉揭曉卡"
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </button>
-          <div className="postcard-photo">
-            <GiftPortrait participant={draw.provider} className="portrait" />
-            <small>
-              FROM GIFT NO. {String(draw.slotNumber).padStart(2, "0")}
-            </small>
-          </div>
-          <div className="postcard-copy">
-            <div className="holly-mark" aria-hidden="true">
-              ✦
-            </div>
-            <h2 id="reveal-name">{draw.provider.name}</h2>
-            <p id="reveal-message">{draw.provider.message}</p>
-            <div className="next-drawer">下一棒：{draw.provider.name}</div>
-            <span className="draw-caption">
-              {draw.drawer.name} 抽中了這份
-              {draw.pool === "good" ? "好禮物" : "壞禮物"}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
   );
 }

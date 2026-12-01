@@ -1,6 +1,7 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { authorize } from "@/lib/authorization";
 import { getParticipantPhoto } from "@/lib/event-repository";
+import { drawIdPattern } from "@/lib/draw-public";
 
 export async function GET(
   request: Request,
@@ -14,7 +15,12 @@ export async function GET(
   const access = getSessionCookie(request)
     ? await authorize(request.headers, ["admin", "host"])
     : null;
-  const photo = await getParticipantPhoto(id, access?.ok);
+  const reservationId = new URL(request.url).searchParams.get("reservation");
+  const photo = await getParticipantPhoto(
+    id,
+    access?.ok,
+    reservationId && drawIdPattern.test(reservationId) ? reservationId : null,
+  );
   if (!photo) return new Response(null, { status: 404, headers });
   return new Response(Uint8Array.from(photo), {
     headers: {
