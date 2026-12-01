@@ -1,10 +1,18 @@
 import * as THREE from "three";
 import {
+  PAPER_TEAR,
   paperEdges,
   paperTriangles,
   paperVertices,
   type PaperPoint,
 } from "@/lib/paper-tear";
+
+export type PaperField = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+};
 
 export type Scrap = {
   cells: number[];
@@ -12,38 +20,122 @@ export type Scrap = {
   origin: PaperPoint;
   direction: PaperPoint;
   born: number;
+  moved?: { position: PaperPoint; age: number; held: boolean };
 };
 
 export type PaperFrame = {
-  removed: ReadonlySet<number>;
+  intact: number[];
   edges: ReturnType<typeof paperEdges>;
   scraps: Scrap[];
   grab: { start: PaperPoint; current: PaperPoint } | null;
   time: number;
+  field: PaperField;
   reducedMotion: boolean;
 };
 
-const allCells = paperTriangles.map((_, id) => id);
-const margin = 0.36;
+const { margin, scatterMs } = PAPER_TEAR;
 const fieldScale = 1 + 2 * margin;
+type Projection = (point: PaperPoint) => [number, number, number];
 
-function scrapPose(scrap: Scrap, frame: PaperFrame) {
-  const age = frame.reducedMotion
-    ? 1
-    : Math.min(1, (frame.time - scrap.born) / 660);
-  const travel = 0.23 + 0.77 * (1 - (1 - age) ** 3);
-  const side = scrap.direction.x || (scrap.origin.x < 0.5 ? -0.75 : 0.75);
-  const turn = (0.35 + scrap.origin.y * 0.52) * travel * Math.sign(side);
+function keepInField(point: PaperPoint, field: PaperField): PaperPoint {
   return {
-    x: scrap.origin.x + (side * 0.29 + (scrap.origin.x - 0.5) * 0.22) * travel,
-    y: scrap.origin.y + (scrap.direction.y * 0.24 + 0.18 * age * age) * travel,
-    spin: turn,
-    tilt: (1.18 + scrap.origin.x * 1.2) * travel,
-    lift: Math.sin(Math.PI * travel) * 54 + 10,
+    x: Math.max(field.left, Math.min(field.right, point.x)),
+    y: Math.max(field.top, Math.min(field.bottom, point.y)),
   };
 }
 
-type Projection = (point: PaperPoint) => [number, number, number];
+export function parkScrap(point: PaperPoint, field: PaperField): PaperPoint {
+  const clipped = keepInField(point, field);
+  if (
+    clipped.x <= 0.13 ||
+    clipped.x >= 0.87 ||
+    clipped.y <= 0.12 ||
+    clipped.y >= 0.88
+  )
+    return clipped;
+  const options = [
+    { x: Math.max(field.left, -0.1), y: clipped.y },
+    { x: Math.min(field.right, 1.1), y: clipped.y },
+    { x: clipped.x, y: Math.max(field.top, -0.08) },
+    { x: clipped.x, y: Math.min(field.bottom, 1.08) },
+  ];
+  return options.reduce((best, option) =>
+    Math.hypot(option.x - clipped.x, option.y - clipped.y) <
+    Math.hypot(best.x - clipped.x, best.y - clipped.y)
+      ? option
+      : best,
+  );
+}
+
+function scatterTarget(scrap: Scrap, field: PaperField): PaperPoint {
+  const { origin, direction } = scrap;
+  const right = Math.abs(direction.x) > 0.25 ? direction.x > 0 : origin.x > 0.5;
+  const bottom =
+    Math.abs(direction.y) > 0.25 ? direction.y > 0 : origin.y > 0.5;
+  const across = right ? field.right - 1 : -field.left;
+  if (
+    across >= 0.14 ||
+    (Math.abs(direction.x) > 0.65 && Math.abs(direction.y) < 0.5)
+  ) {
+    return keepInField(
+      {
+        x: right ? 1.14 + origin.y * 0.1 : -0.14 - origin.y * 0.1,
+        y: origin.y + direction.y * 0.12,
+      },
+      field,
+    );
+  }
+  return keepInField(
+    { x: origin.x + direction.x * 0.13, y: bottom ? 1.13 : -0.13 },
+    field,
+  );
+}
+
+export function scrapPose(scrap: Scrap, frame: PaperFrame) {
+  const age =
+    scrap.moved?.age ??
+    (frame.reducedMotion
+      ? 1
+      : Math.max(0, Math.min(1, (frame.time - scrap.born) / scatterMs)));
+  const travel = 0.66 + 0.34 * (1 - (1 - age) ** 3);
+  const target = scatterTarget(scrap, frame.field);
+  const position = scrap.moved?.position ?? {
+    x: scrap.origin.x + (target.x - scrap.origin.x) * travel,
+    y: scrap.origin.y + (target.y - scrap.origin.y) * travel,
+  };
+  const side = target.x < scrap.origin.x ? -1 : 1;
+  return {
+    ...position,
+    age,
+    spin: (0.3 + scrap.origin.y * 0.46) * travel * side,
+    tilt: (0.35 + (scrap.origin.x * 1.9 + scrap.origin.y * 0.8)) * travel,
+    lift: scrap.moved?.held ? 72 : Math.sin(Math.PI * travel) * 40 + 10,
+  };
+}
+
+function pickScrap(point: PaperPoint, frame: PaperFrame, flatten = false) {
+  for (let i = frame.scraps.length - 1; i >= 0; i--) {
+    const scrap = frame.scraps[i];
+    const pose = scrapPose(scrap, frame);
+    if (Math.abs(point.x - pose.x) > 0.47 || Math.abs(point.y - pose.y) > 0.47)
+      continue;
+    const project = scrapProjection(scrap, frame, flatten);
+    for (const id of scrap.cells) {
+      const [a, b, c] = paperTriangles[id].vertices.map((vertex) =>
+        project(paperVertices[vertex]),
+      );
+      const ab =
+        (b[0] - a[0]) * (point.y - a[1]) - (b[1] - a[1]) * (point.x - a[0]);
+      const bc =
+        (c[0] - b[0]) * (point.y - b[1]) - (c[1] - b[1]) * (point.x - b[0]);
+      const ca =
+        (a[0] - c[0]) * (point.y - c[1]) - (a[1] - c[1]) * (point.x - c[0]);
+      if ((ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0))
+        return scrap;
+    }
+  }
+  return null;
+}
 
 function sheetProjection(frame: PaperFrame): Projection {
   const grab = frame.grab;
@@ -64,14 +156,18 @@ function sheetProjection(frame: PaperFrame): Projection {
   };
 }
 
-function scrapProjection(scrap: Scrap, frame: PaperFrame): Projection {
+function scrapProjection(
+  scrap: Scrap,
+  frame: PaperFrame,
+  flatten = false,
+): Projection {
   const pose = scrapPose(scrap, frame);
   const sin = Math.sin(pose.spin);
   const cos = Math.cos(pose.spin);
   return ({ x, y }) => {
     const dx = x - scrap.origin.x;
     const dy = y - scrap.origin.y;
-    const angle = pose.tilt + dy * 5;
+    const angle = pose.tilt + (flatten ? 0 : dy * 2.9);
     const curl = dx * Math.cos(angle);
     return [
       pose.x + curl * cos - dy * sin,
@@ -92,7 +188,13 @@ export function createThreePaper(
     alpha: true,
     antialias: true,
   });
-  renderer.setPixelRatio(Math.min(1.6, window.devicePixelRatio || 1));
+  renderer.setPixelRatio(
+    Math.min(
+      1.5,
+      window.devicePixelRatio || 1,
+      Math.sqrt(900_000 / (width * height * fieldScale ** 2)),
+    ),
+  );
   renderer.setSize(width * fieldScale, height * fieldScale, false);
   renderer.setClearColor(0x000000, 0);
   const scene = new THREE.Scene();
@@ -169,8 +271,15 @@ export function createThreePaper(
   edges.frustumCulled = false;
   scene.add(edges);
 
+  let previousOutline: PaperFrame["edges"] | null = null;
+  const projected = new Float32Array(paperVertices.length * 3);
+  const calculated = new Uint32Array(paperVertices.length);
+  let projectionId = 0;
   return {
+    pick: pickScrap,
     render(frame: PaperFrame) {
+      const topologyChanged = frame.edges !== previousOutline;
+      previousOutline = frame.edges;
       let vertex = 0;
       let edgeVertex = 0;
       function patch(
@@ -179,37 +288,55 @@ export function createThreePaper(
         project: Projection,
         offset = 0,
       ) {
+        projectionId++;
+        function writeVertex(
+          buffer: THREE.BufferAttribute,
+          to: number,
+          index: number,
+          depth = 0,
+        ) {
+          const position = index * 3;
+          if (calculated[index] !== projectionId) {
+            calculated[index] = projectionId;
+            const [x, y, z] = project(paperVertices[index]);
+            projected[position] = x * width;
+            projected[position + 1] = -y * height;
+            projected[position + 2] = z + offset;
+          }
+          buffer.setXYZ(
+            to,
+            projected[position],
+            projected[position + 1],
+            projected[position + 2] + depth,
+          );
+        }
         for (const id of cells) {
           for (const index of paperTriangles[id].vertices) {
             const point = paperVertices[index];
-            const [x, y, z] = project(point);
-            coordinates.setXYZ(vertex, x * width, -y * height, z + offset);
-            uv.setXY(vertex++, point.x, 1 - point.y);
+            writeVertex(coordinates, vertex, index);
+            if (topologyChanged) uv.setXY(vertex, point.x, 1 - point.y);
+            vertex++;
           }
         }
         for (const edge of outline) {
           for (const index of edge) {
-            const [x, y, z] = project(paperVertices[index]);
-            edgePoints.setXYZ(
-              edgeVertex++,
-              x * width,
-              -y * height,
-              z + offset + 0.2,
-            );
+            writeVertex(edgePoints, edgeVertex++, index, 0.2);
           }
         }
       }
 
-      patch(
-        allCells.filter((id) => !frame.removed.has(id)),
-        frame.edges,
-        sheetProjection(frame),
-      );
+      patch(frame.intact, frame.edges, sheetProjection(frame));
       for (const scrap of frame.scraps)
-        patch(scrap.cells, scrap.edges, scrapProjection(scrap, frame), 18);
+        patch(
+          scrap.cells,
+          scrap.edges,
+          scrapProjection(scrap, frame),
+          scrap.moved?.held ? 60 : 18,
+        );
       geometry.setDrawRange(0, vertex);
       edgeGeometry.setDrawRange(0, edgeVertex);
-      coordinates.needsUpdate = uv.needsUpdate = edgePoints.needsUpdate = true;
+      coordinates.needsUpdate = edgePoints.needsUpdate = true;
+      if (topologyChanged) uv.needsUpdate = true;
       renderer.render(scene, camera);
     },
     dispose(releaseContext = false) {
@@ -233,7 +360,11 @@ export function createCanvasPaper(
   const drawingContext = canvas.getContext("2d");
   if (!drawingContext) return null;
   const context = drawingContext;
-  const dpr = Math.min(1.6, window.devicePixelRatio || 1);
+  const dpr = Math.min(
+    1.4,
+    window.devicePixelRatio || 1,
+    Math.sqrt(720_000 / (width * height * fieldScale ** 2)),
+  );
   canvas.width = Math.round(width * fieldScale * dpr);
   canvas.height = Math.round(height * fieldScale * dpr);
   const crop = Math.max(
@@ -274,7 +405,18 @@ export function createCanvasPaper(
     context.stroke();
   }
 
+  const paths = new WeakMap<number[], { count: number; path: Path2D }>();
+  function cachedPath(cells: number[]) {
+    const cached = paths.get(cells);
+    if (cached?.count === cells.length) return cached.path;
+    const current = path(cells);
+    paths.set(cells, { count: cells.length, path: current });
+    return current;
+  }
+
   return {
+    pick: (point: PaperPoint, frame: PaperFrame) =>
+      pickScrap(point, frame, true),
     render(frame: PaperFrame) {
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(0, 0, canvas.width, canvas.height);
@@ -287,7 +429,7 @@ export function createCanvasPaper(
         margin * height * dpr,
       );
       context.save();
-      context.clip(path(allCells.filter((id) => !frame.removed.has(id))));
+      context.clip(cachedPath(frame.intact));
       ink();
       if (frame.grab && !frame.reducedMotion) {
         const { current } = frame.grab;
@@ -313,12 +455,20 @@ export function createCanvasPaper(
         const pose = scrapPose(scrap, frame);
         context.save();
         context.translate(pose.x * width, pose.y * height);
-        context.rotate(pose.spin);
         const flip = Math.cos(pose.tilt);
-        context.scale(flip, 1);
+        const sin = Math.sin(pose.spin);
+        const cos = Math.cos(pose.spin);
+        context.transform(
+          cos * flip,
+          (sin * flip * height) / width,
+          (-sin * width) / height,
+          cos,
+          0,
+          0,
+        );
         context.translate(-scrap.origin.x * width, -scrap.origin.y * height);
         context.save();
-        context.clip(path(scrap.cells));
+        context.clip(cachedPath(scrap.cells));
         ink();
         if (flip < 0) {
           context.fillStyle = "#f4e9d6e6";

@@ -5,6 +5,8 @@ export const PAPER_TEAR = {
   rows: 30,
   pull: 0.034,
   spacing: 0.085,
+  scatterMs: 360,
+  margin: 0.36,
   enterMs: 620,
   returnMs: 320,
 } as const;
@@ -72,7 +74,9 @@ const middleArea = paperTriangles.reduce(
   0,
 );
 
-export function paperCoverage(cells: ReadonlySet<number>) {
+const tearEdges = paperTriangles.map((_, id) => 0.83 + grain(id + 341) * 0.26);
+
+export function paperCoverage(cells: Iterable<number>) {
   let overall = 0;
   let center = 0;
   for (const id of cells) {
@@ -106,20 +110,32 @@ export function tearPaper(
   direction: PaperPoint,
   radius: number,
 ) {
-  const angle = Math.atan2(direction.y, direction.x);
-  const sin = Math.sin(angle);
-  const cos = Math.cos(angle);
+  const sin = direction.y;
+  const cos = direction.x;
   const scraps: number[] = [];
-  for (const [id, cell] of paperTriangles.entries()) {
-    if (cells.has(id)) continue;
-    const x = cell.center.x - point.x;
-    const y = cell.center.y - point.y;
-    const length = (x * cos + y * sin) / (radius * 1.25);
-    const width = (y * cos - x * sin) / radius;
-    const edge = 0.83 + grain(id + 341) * 0.26;
-    if (length * length + width * width > edge) continue;
-    cells.add(id);
-    scraps.push(id);
+  const reach = radius * 1.32;
+  const left = Math.max(0, Math.floor((point.x - reach) * columns) - 1);
+  const right = Math.min(
+    columns - 1,
+    Math.floor((point.x + reach) * columns) + 1,
+  );
+  const top = Math.max(0, Math.floor((point.y - reach) * rows) - 1);
+  const bottom = Math.min(rows - 1, Math.floor((point.y + reach) * rows) + 1);
+  for (let row = top; row <= bottom; row++) {
+    for (let column = left; column <= right; column++) {
+      const first = (row * columns + column) * 2;
+      for (let id = first; id <= first + 1; id++) {
+        if (cells.has(id)) continue;
+        const cell = paperTriangles[id];
+        const x = cell.center.x - point.x;
+        const y = cell.center.y - point.y;
+        const length = (x * cos + y * sin) / (radius * 1.25);
+        const width = (y * cos - x * sin) / radius;
+        if (length * length + width * width > tearEdges[id]) continue;
+        cells.add(id);
+        scraps.push(id);
+      }
+    }
   }
   return scraps;
 }

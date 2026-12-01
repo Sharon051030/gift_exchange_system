@@ -21,7 +21,7 @@
 | Search             | `AdminDashboard` 的參加者搜尋 | 本地即時篩選；有清除鈕；姓名不寫入 URL            |
 | Pool switch        | `PoolToggle`                  | 好／壞禮物使用同一按鈕組與 `aria-pressed`         |
 | Pause and resume   | `/api/event/pause`            | 等待伺服器確認後更新；失敗保留原狀態              |
-| Gift unwrapping    | `PaperGiftDialog`             | 拖曳揭露照片，達門檻時凍結紙張，再確認原保留結果  |
+| Gift unwrapping    | `PaperGiftDialog`             | 達門檻時凍結裂口並確認結果，碎紙可移至照片周圍    |
 | Effect quality     | `useVisualPreferences`        | 依裝置能力自動選擇；遵守 reduced motion           |
 | Mosaic placement   | `lib/draw-mosaic.ts`          | 響應式排列維持原有禮物格 ID 與順序                |
 | WebGL fallback     | Canvas 2D                     | 使用相同網格、裂口、揭露面積與照片                |

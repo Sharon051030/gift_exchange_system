@@ -246,7 +246,7 @@
   border: 0;
   border-radius: 0;
   background: #181510cd;
-  backdrop-filter: blur(4px);
+  touch-action: none;
   animation: paper-dim-in 300ms ease both;
 }
 
@@ -256,7 +256,7 @@
 
 .paper-gift {
   position: relative;
-  width: min(76vw, 540px, calc(57svh * var(--paper-ratio)));
+  width: min(84vw, 700px, calc(71svh * var(--paper-ratio)));
   aspect-ratio: var(--paper-ratio);
   background: #ab936b;
   box-shadow:
@@ -293,7 +293,6 @@
   width: 172%;
   height: 172%;
   pointer-events: none;
-  filter: drop-shadow(2px 4px 3px #211708a1);
 }
 
 .paper-render[hidden] {
@@ -313,6 +312,16 @@
 
 .paper-pointer.can-tear:active {
   cursor: grabbing;
+}
+
+.paper-dialog[data-dragging] :is(.paper-backdrop, .paper-pointer) {
+  cursor: grabbing !important;
+}
+
+@media (max-width: 600px), (max-height: 580px) {
+  .paper-gift {
+    width: min(86vw, 700px, calc(64svh * var(--paper-ratio)));
+  }
 }
 
 .paper-close,
@@ -361,6 +370,10 @@
 
 .paper-instructions p[role="alert"] {
   margin-bottom: 6px;
+}
+
+.paper-clear-scraps {
+  margin-top: 5px;
 }
 
 .paper-progress-row {

@@ -34,6 +34,15 @@ const COVER_ORDER = [1, 7, 9, 2, 5, 6, 8, 4, 3, 9, 1, 2, 7];
 
 function usePaperSound(enabled: boolean) {
   const lastSound = useRef(-Infinity);
+  const audio = useRef<AudioContext | null>(null);
+  useEffect(
+    () => () => {
+      const context = audio.current;
+      audio.current = null;
+      if (context) void context.close().catch(() => {});
+    },
+    [],
+  );
   return useCallback(
     (kind: "tap" | "reveal") => {
       if (!enabled || typeof window === "undefined") return;
@@ -45,7 +54,8 @@ function usePaperSound(enabled: boolean) {
         (window as typeof window & { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
       if (!AudioContextCtor) return;
-      const context = new AudioContextCtor();
+      const context = (audio.current ??= new AudioContextCtor());
+      if (context.state === "suspended") void context.resume().catch(() => {});
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       oscillator.type = kind === "reveal" ? "sine" : "triangle";
@@ -69,7 +79,14 @@ function usePaperSound(enabled: boolean) {
       gain.connect(context.destination);
       oscillator.start();
       oscillator.stop(context.currentTime + (kind === "reveal" ? 0.4 : 0.12));
-      oscillator.addEventListener("ended", () => void context.close());
+      oscillator.addEventListener(
+        "ended",
+        () => {
+          oscillator.disconnect();
+          gain.disconnect();
+        },
+        { once: true },
+      );
     },
     [enabled],
   );
@@ -336,7 +353,10 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
   return (
     <main className="stage-page draw-stage" aria-label="交換禮物抽獎舞台">
       {webglAvailable ? (
-        <StageAtmosphere quality={quality} reducedMotion={reducedMotion} />
+        <StageAtmosphere
+          quality={quality}
+          reducedMotion={reducedMotion || !!selection}
+        />
       ) : null}
       <div className="stage-shell" inert={selection ? true : undefined}>
         <header className="status-rail">
