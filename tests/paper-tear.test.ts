@@ -1,10 +1,18 @@
 import { expect, it } from "vitest";
 import {
+  confirmationProgress,
   isCompletedTear,
   paperCoverage,
   paperTriangles,
   tearPaper,
 } from "../lib/paper-tear";
+
+it("fills the confirmation meter once both thresholds are met and caps it while unwrapping continues", () => {
+  expect(confirmationProgress({ overall: 0, center: 0 })).toBe(0);
+  expect(confirmationProgress({ overall: 0.8, center: 0.3 })).toBe(0.5);
+  expect(confirmationProgress({ overall: 0.7, center: 0.6 })).toBe(1);
+  expect(confirmationProgress({ overall: 0.95, center: 0.9 })).toBe(1);
+});
 
 it("measures the area of distinct triangles and also requires exposure near the portrait center", () => {
   const outside = paperTriangles.flatMap((triangle, id) =>

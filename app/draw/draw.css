@@ -324,80 +324,59 @@
   }
 }
 
-.paper-close,
-.paper-instructions button {
-  min-height: 44px;
-  padding: 7px 12px;
-  border: 1px solid #edd7a9b8;
-  border-radius: 3px;
-  color: #fff3d5;
-  background: #3a2f24e8;
-  font: 700 0.86rem/1.15 var(--font-body);
-}
-
-.paper-close {
+.paper-meter {
   position: absolute;
   z-index: 2;
-  top: max(16px, env(safe-area-inset-top));
-  right: max(16px, env(safe-area-inset-right));
+  bottom: max(25px, env(safe-area-inset-bottom));
+  width: min(260px, 62vw);
+  height: 44px;
   display: grid;
-  width: 44px;
-  place-items: center;
-}
-
-.paper-close svg {
-  width: 20px;
-  height: 20px;
-}
-
-.paper-instructions {
-  position: absolute;
-  z-index: 2;
-  bottom: max(14px, env(safe-area-inset-bottom));
-  width: min(440px, calc(100% - 24px));
-  padding: 8px 10px;
-  text-align: center;
-  background: #271f17e8;
-  border: 1px solid #edd7a957;
-  border-radius: 4px;
-}
-
-.paper-instructions p {
-  margin: 0;
-  font-size: 0.9rem;
-  font-weight: 700;
-}
-
-.paper-instructions p[role="alert"] {
-  margin-bottom: 6px;
-}
-
-.paper-clear-scraps {
-  margin-top: 5px;
-}
-
-.paper-progress-row {
-  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 9px;
-  margin-top: 5px;
-  font-size: 0.8rem;
-  font-variant-numeric: tabular-nums;
 }
 
-.paper-progress-row progress {
-  width: min(40vw, 174px);
-  height: 0.52rem;
-  accent-color: #f2c875;
+.paper-meter progress {
+  width: 100%;
+  height: 7px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  color: #f5ca78;
+  background: #eee3ca55;
 }
 
-.paper-progress-row button:disabled {
-  opacity: 0.68;
+.paper-meter progress::-webkit-progress-bar {
+  background: transparent;
 }
 
-.paper-dialog.is-closing .paper-instructions,
-.paper-dialog.is-closing .paper-close {
+.paper-meter progress::-webkit-progress-value {
+  background: currentColor;
+}
+
+.paper-meter progress::-moz-progress-bar {
+  background: currentColor;
+}
+
+.paper-meter[data-error] progress {
+  background: #9c3735;
+  color: #f49186;
+}
+
+.paper-meter-action {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.paper-meter-action:focus-visible {
+  outline: 2px solid #f5ca78;
+  outline-offset: 2px;
+}
+
+.paper-dialog.is-closing .paper-meter {
   visibility: hidden;
 }
 

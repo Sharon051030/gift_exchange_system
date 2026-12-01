@@ -76,6 +76,16 @@ const middleArea = paperTriangles.reduce(
 
 const tearEdges = paperTriangles.map((_, id) => 0.83 + grain(id + 341) * 0.26);
 
+export function confirmationProgress({
+  overall,
+  center,
+}: {
+  overall: number;
+  center: number;
+}) {
+  return Math.min(1, overall / PAPER_TEAR.overall, center / PAPER_TEAR.center);
+}
+
 export function paperCoverage(cells: Iterable<number>) {
   let overall = 0;
   let center = 0;

@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   PAPER_TEAR,
+  confirmationProgress,
   paperCoverage,
   paperEdges,
   paperTriangles,
@@ -18,7 +19,6 @@ import {
   type PaperPoint,
 } from "@/lib/paper-tear";
 import type { PaperField, PaperFrame, Scrap } from "./paper-renderer";
-import { CloseIcon } from "./Icons";
 
 type Selection = {
   origin: DOMRect;
@@ -88,7 +88,8 @@ export function PaperGiftDialog({
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const gift = useRef<HTMLDivElement>(null);
-  const close = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+  const meterAction = useRef<HTMLButtonElement>(null);
   const backdrop = useRef<HTMLButtonElement>(null);
   const threeCanvas = useRef<HTMLCanvasElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -110,7 +111,6 @@ export function PaperGiftDialog({
   const totals = useRef({ overall: 0, center: 0, complete: false });
   const dirtyScraps = useRef(new Set<Scrap>());
   const gesture = useRef<TearGesture | ScrapGesture | null>(null);
-  const frozenGrab = useRef<PaperFrame["grab"]>(null);
   const paperField = useRef<PaperField>({
     left: -0.3,
     right: 1.3,
@@ -119,7 +119,7 @@ export function PaperGiftDialog({
   });
   const motion = useRef<Motion | null>(null);
   const suppressClick = useRef(false);
-  const frozenAt = useRef<number | null>(null);
+  const confirmationSent = useRef(false);
   const raf = useRef(0);
   const keyboardIndex = useRef(0);
   const closingNow = useRef(false);
@@ -155,7 +155,9 @@ export function PaperGiftDialog({
       .then(() => {
         if (live) {
           setEntered(true);
-          close.current?.focus({ preventScroll: true });
+          (meterAction.current ?? dialog.current)?.focus({
+            preventScroll: true,
+          });
         }
       })
       .catch(() => {});
@@ -274,13 +276,8 @@ export function PaperGiftDialog({
       intact: intact.current,
       edges: edges.current,
       scraps: scraps.current,
-      grab:
-        frozenAt.current === null
-          ? drag?.kind === "tear"
-            ? drag
-            : null
-          : frozenGrab.current,
-      time: frozenAt.current ?? time,
+      grab: drag?.kind === "tear" ? drag : null,
+      time,
       field: paperField.current,
       reducedMotion,
     };
@@ -306,10 +303,9 @@ export function PaperGiftDialog({
     const tick = (time: number) => {
       raf.current = 0;
       const drag = gesture.current;
-      if (drag?.kind === "tear" && frozenAt.current === null) {
+      if (drag?.kind === "tear") {
         for (const sample of drag.samples.splice(0)) {
           tearToward(drag, sample, time);
-          if (frozenAt.current !== null) break;
         }
       } else if (drag?.kind === "scrap" && drag.scrap.moved) {
         const carried = {
@@ -325,16 +321,17 @@ export function PaperGiftDialog({
             };
         drag.scrap.moved.held = !drag.ended;
       }
-      if (drag?.ended || (drag?.kind === "tear" && frozenAt.current !== null))
-        gesture.current = null;
+      if (drag?.ended) gesture.current = null;
       const changed = syncPaper();
       render(time);
       if (changed) {
         onTear();
-        if (totals.current.complete) onComplete([...removed.current]);
+        if (totals.current.complete && !confirmationSent.current) {
+          confirmationSent.current = true;
+          onComplete([...removed.current]);
+        }
       }
       if (
-        frozenAt.current === null &&
         !reducedMotion &&
         scraps.current.some(
           (scrap) => !scrap.moved && time - scrap.born < PAPER_TEAR.scatterMs,
@@ -379,15 +376,7 @@ export function PaperGiftDialog({
     const progress = totals.current;
     progress.overall += added.overall;
     progress.center += added.center;
-    progress.complete =
-      progress.overall >= PAPER_TEAR.overall &&
-      progress.center >= PAPER_TEAR.center;
-    if (progress.complete) {
-      frozenAt.current = now;
-      frozenGrab.current = drag
-        ? { start: drag.start, current: drag.current }
-        : null;
-    }
+    progress.complete = confirmationProgress(progress) === 1;
   }
 
   function tearToward(drag: TearGesture, point: PaperPoint, time: number) {
@@ -403,11 +392,7 @@ export function PaperGiftDialog({
     if (distance < PAPER_TEAR.pull || moved < PAPER_TEAR.pull) return;
     const direction = { x: dx / moved, y: dy / moved };
     const pieces = Math.ceil(moved / PAPER_TEAR.spacing);
-    for (
-      let step = drag.scrap ? 1 : 0;
-      step <= pieces && frozenAt.current === null;
-      step++
-    ) {
+    for (let step = drag.scrap ? 1 : 0; step <= pieces; step++) {
       const t = step / pieces;
       release(
         { x: drag.last.x + dx * t, y: drag.last.y + dy * t },
@@ -427,9 +412,9 @@ export function PaperGiftDialog({
     photoReady &&
     entered &&
     !selection.opened &&
-    !coverage.complete &&
+    coverage.overall < 1 - 1e-8 &&
     !closing;
-  const displayProgress = Math.min(100, Math.floor(coverage.overall * 100));
+  const displayProgress = Math.floor(confirmationProgress(coverage) * 100);
 
   function coordinates(
     event: { clientX: number; clientY: number },
@@ -470,11 +455,7 @@ export function PaperGiftDialog({
         scrap: piece,
         offset: { x: p.x - pose.x, y: p.y - pose.y },
       };
-    } else if (
-      canTear &&
-      frozenAt.current === null &&
-      event.target === surface.current
-    ) {
+    } else if (canTear && event.target === surface.current) {
       gesture.current = {
         ...base,
         kind: "tear",
@@ -540,12 +521,9 @@ export function PaperGiftDialog({
   }
 
   function tearWithKeyboard() {
-    if (!canTear || frozenAt.current !== null) return;
+    if (!canTear) return;
     const now = performance.now();
-    while (
-      keyboardIndex.current < keyboardSteps.length &&
-      frozenAt.current === null
-    ) {
+    while (keyboardIndex.current < keyboardSteps.length) {
       const position = keyboardSteps[keyboardIndex.current++];
       const previous = removed.current.size;
       release(
@@ -559,28 +537,19 @@ export function PaperGiftDialog({
     animate();
   }
 
-  function clearPortrait() {
-    if (!motion.current) return;
-    const frame = getFrame(performance.now());
-    for (const scrap of scraps.current) {
-      const pose = motion.current.scrapPose(scrap, frame);
-      scrap.moved = {
-        position: motion.current.parkScrap(pose, frame.field),
-        age: pose.age,
-        held: false,
-      };
-    }
-    animate();
-  }
-
   function dismiss() {
-    if (pending || closingNow.current) return;
+    if (
+      pending ||
+      (confirmationSent.current && !complete && !failure) ||
+      closingNow.current
+    )
+      return;
     closingNow.current = true;
     setClosing(true);
     window.cancelAnimationFrame(raf.current);
     raf.current = 0;
     dirtyScraps.current.clear();
-    if (frozenAt.current === null) {
+    if (!complete) {
       removed.current.clear();
       scraps.current = [];
       edges.current = paperEdges(allCells);
@@ -607,6 +576,8 @@ export function PaperGiftDialog({
 
   return (
     <div
+      ref={dialog}
+      tabIndex={-1}
       className={`paper-dialog${closing ? " is-closing" : ""}`}
       role="dialog"
       aria-modal="true"
@@ -627,25 +598,8 @@ export function PaperGiftDialog({
           dismiss();
         }
         if (event.key !== "Tab") return;
-        const controls = Array.from(
-          event.currentTarget.querySelectorAll<HTMLButtonElement>(
-            "button:not([disabled]):not([tabindex='-1'])",
-          ),
-        );
-        if (!controls.length) {
-          event.preventDefault();
-          return;
-        }
-        if (event.shiftKey && document.activeElement === controls[0]) {
-          event.preventDefault();
-          controls.at(-1)?.focus();
-        } else if (
-          !event.shiftKey &&
-          document.activeElement === controls.at(-1)
-        ) {
-          event.preventDefault();
-          controls[0]?.focus();
-        }
+        event.preventDefault();
+        (meterAction.current ?? event.currentTarget).focus();
       }}
     >
       <button
@@ -657,16 +611,6 @@ export function PaperGiftDialog({
         onClick={dismiss}
         aria-disabled={pending}
       />
-      <button
-        type="button"
-        ref={close}
-        className="paper-close"
-        disabled={pending}
-        onClick={dismiss}
-        aria-label="返回禮物牆"
-      >
-        <CloseIcon />
-      </button>
       <div
         className="paper-gift"
         ref={gift}
@@ -726,52 +670,38 @@ export function PaperGiftDialog({
         ) : null}
       </div>
       {!selection.opened ? (
-        <div className="paper-instructions">
-          {failure ? (
-            <p role="alert">{failure}</p>
-          ) : (
-            <p role="status">
-              {complete
-                ? "拆封完成。可拖動碎紙，或點陰影返回"
+        <div className="paper-meter" data-error={failure ? true : undefined}>
+          <progress
+            max={100}
+            value={displayProgress}
+            aria-label="抽獎確認進度"
+          />
+          <button
+            ref={meterAction}
+            type="button"
+            className="paper-meter-action"
+            aria-label={failure ? "重試抽獎" : "逐步撕開包裝"}
+            aria-describedby="paper-meter-status"
+            aria-disabled={failure ? pending : !canTear}
+            onClick={() =>
+              failure && !pending ? onRetry() : tearWithKeyboard()
+            }
+          />
+          <p
+            id="paper-meter-status"
+            className="sr-only"
+            role={failure ? "alert" : "status"}
+          >
+            {failure
+              ? failure
+              : complete
+                ? "抽獎已確認，可繼續撕開包裝。按 Escape 或點背景返回。"
                 : pending && coverage.complete
-                  ? "正在確認抽獎結果…"
+                  ? "正在確認抽獎結果。"
                   : !ready || !rendererReady || !photoReady
-                    ? "準備禮物中…"
-                    : coverage.complete
-                      ? "等待確認拆封"
-                      : "按住包裝紙拆封，碎紙可再次拖動"}
-            </p>
-          )}
-          {complete ? (
-            <button
-              type="button"
-              className="paper-clear-scraps"
-              onClick={clearPortrait}
-            >
-              移開碎紙
-            </button>
-          ) : null}
-          {failure ? (
-            <button type="button" onClick={onRetry}>
-              重試
-            </button>
-          ) : !coverage.complete ? (
-            <div className="paper-progress-row">
-              <progress
-                max={100}
-                value={displayProgress}
-                aria-label="包裝紙揭露比例"
-              />
-              <span aria-hidden="true">{displayProgress}%</span>
-              <button
-                type="button"
-                disabled={!canTear}
-                onClick={tearWithKeyboard}
-              >
-                逐步撕開
-              </button>
-            </div>
-          ) : null}
+                    ? "準備禮物中。"
+                    : "拖曳或按進度條逐步撕開，按 Escape 或點背景返回。"}
+          </p>
         </div>
       ) : null}
     </div>

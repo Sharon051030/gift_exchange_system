@@ -123,7 +123,7 @@ Admin status tags use text plus tone, never color alone. The participant and gif
 - Do let pattern and paper texture express the theme.
 - Do lazy-load WebGL and GSAP code and dispose generated textures when a scene unmounts.
 - Keep the viewport fixed while the selected print travels between its tile and the center.
-- Freeze the existing tear geometry at the coverage threshold, then wait for server confirmation before updating the tile.
+- Fill the progress bar and confirm the draw at the coverage threshold. Continue accepting gestures on the remaining wrapping.
 - Do not place decorative imagery over controls or status text.
 - Do not use color as the only state cue.
 - Do not imply that animation decides a draw result.
