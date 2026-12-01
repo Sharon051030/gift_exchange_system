@@ -18,6 +18,7 @@ type ParticipantRow = QueryResultRow & {
   initials: string;
   avatar_tone: number;
   message: string;
+  has_photo: boolean;
 };
 
 type DrawRow = QueryResultRow & {
@@ -36,6 +37,7 @@ type DrawRow = QueryResultRow & {
   provider_initials: string;
   provider_avatar_tone: number;
   provider_message: string;
+  provider_has_photo: boolean;
   idempotency_key?: string;
   fingerprint?: string;
 };
@@ -47,6 +49,7 @@ function participantFromRow(row: ParticipantRow): Participant {
     initials: row.initials,
     avatarTone: row.avatar_tone,
     message: row.message,
+    hasPhoto: row.has_photo,
   };
 }
 
@@ -69,6 +72,7 @@ function drawFromRow(row: DrawRow): DrawResult {
       initials: row.provider_initials,
       avatarTone: row.provider_avatar_tone,
       message: row.provider_message,
+      hasPhoto: row.provider_has_photo,
     },
     createdAt: row.created_at.toISOString(),
   };
@@ -82,21 +86,21 @@ const drawSelect = `
     drawer.message AS drawer_message,
     provider.id AS provider_id, provider.name AS provider_name,
     provider.initials AS provider_initials, provider.avatar_tone AS provider_avatar_tone,
-    provider.message AS provider_message
+    provider.message AS provider_message, provider.photo_webp IS NOT NULL AS provider_has_photo
   FROM draws d
   JOIN participants drawer ON drawer.id = d.drawer_id
   JOIN participants provider ON provider.id = d.provider_id`;
 
 async function loadParticipants(client: Pool | PoolClient = db) {
   const result = await client.query<ParticipantRow>(
-    `SELECT id, name, initials, avatar_tone, message
+    `SELECT id, name, initials, avatar_tone, message, photo_webp IS NOT NULL AS has_photo
      FROM participants WHERE event_id = $1 ORDER BY sort_order`,
     [DEFAULT_EVENT_ID],
   );
   return result.rows.map(participantFromRow);
 }
 
-async function loadDraws(pool: GiftPool, client = db) {
+async function loadDraws(pool: GiftPool, client: Pool | PoolClient = db) {
   const result = await client.query<DrawRow>(
     `${drawSelect} WHERE d.event_id = $1 AND d.pool = $2 ORDER BY d.sequence`,
     [DEFAULT_EVENT_ID, pool],
@@ -105,45 +109,54 @@ async function loadDraws(pool: GiftPool, client = db) {
 }
 
 export async function getPublicState(pool: GiftPool) {
-  const [eventResult, poolResult, participants, opened] = await Promise.all([
-    db.query<{ name: string; paused: boolean }>(
-      "SELECT name, paused FROM events WHERE id = $1",
-      [DEFAULT_EVENT_ID],
-    ),
-    db.query<{
-      start_participant_id: string;
-      current_participant_id: string;
-      complete: boolean;
-      version: string;
-    }>(
-      `SELECT start_participant_id, current_participant_id, complete, version::text AS version
-       FROM pool_states WHERE event_id = $1 AND pool = $2`,
+  return withTransaction(async (client) => {
+    await client.query(
+      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+    );
+    const result = await client.query<
+      ParticipantRow & {
+        event_name: string;
+        paused: boolean;
+        complete: boolean;
+        version: string;
+        total: number;
+      }
+    >(
+      `SELECT e.name AS event_name, e.paused, ps.complete, ps.version::text AS version,
+              p.id, p.name, p.initials, p.avatar_tone, p.message, false AS has_photo,
+              (SELECT count(*)::int FROM participants WHERE event_id = e.id) AS total
+       FROM events e JOIN pool_states ps ON ps.event_id = e.id
+       JOIN participants p ON p.id = ps.current_participant_id
+       WHERE e.id = $1 AND ps.pool = $2`,
       [DEFAULT_EVENT_ID, pool],
-    ),
-    loadParticipants(),
-    loadDraws(pool),
-  ]);
-  const event = eventResult.rows[0];
-  const poolState = poolResult.rows[0];
-  if (!event || !poolState || participants.length === 0) {
-    throw new Error("EVENT_NOT_CONFIGURED");
-  }
-  const currentDrawer = participants.find(
-    (participant) => participant.id === poolState.current_participant_id,
+    );
+    const state = result.rows[0];
+    if (!state) throw new Error("EVENT_NOT_CONFIGURED");
+    const opened = await loadDraws(pool, client);
+    const total = state.complete ? opened.length : state.total;
+    return {
+      eventName: state.event_name,
+      pool,
+      paused: state.paused,
+      total,
+      openedCount: opened.length,
+      remaining: total - opened.length,
+      complete: state.complete,
+      version: state.version,
+      currentDrawer: participantFromRow(state),
+      opened,
+    };
+  });
+}
+
+async function lockEvent(client: PoolClient) {
+  const result = await client.query<{ name: string; pool_count: number }>(
+    `SELECT e.name, (SELECT count(*)::int FROM pool_states WHERE event_id = e.id) AS pool_count
+     FROM events e WHERE e.id = $1 FOR UPDATE OF e`,
+    [DEFAULT_EVENT_ID],
   );
-  if (!currentDrawer) throw new Error("EVENT_DATA_INVALID");
-  return {
-    eventName: event.name,
-    pool,
-    paused: event.paused,
-    total: participants.length,
-    openedCount: opened.length,
-    remaining: participants.length - opened.length,
-    complete: poolState.complete,
-    version: poolState.version,
-    currentDrawer,
-    opened,
-  };
+  if (!result.rows[0]) throw new Error("EVENT_NOT_CONFIGURED");
+  return result.rows[0];
 }
 
 export async function executePersistentDraw(
@@ -157,6 +170,7 @@ export async function executePersistentDraw(
   randomIndex: RandomIndex = (length) => randomInt(length),
 ) {
   return withTransaction(async (client) => {
+    await lockEvent(client);
     const stateResult = await client.query<{
       paused: boolean;
       start_participant_id: string;
@@ -166,8 +180,7 @@ export async function executePersistentDraw(
     }>(
       `SELECT e.paused, ps.start_participant_id, ps.current_participant_id, ps.complete, ps.version::text AS version
        FROM pool_states ps JOIN events e ON e.id = ps.event_id
-       WHERE ps.event_id = $1 AND ps.pool = $2
-       FOR UPDATE OF e, ps`,
+       WHERE ps.event_id = $1 AND ps.pool = $2`,
       [DEFAULT_EVENT_ID, input.pool],
     );
     const state = stateResult.rows[0];
@@ -189,15 +202,12 @@ export async function executePersistentDraw(
     if (state.paused) throw new Error("EVENT_PAUSED");
     if (state.complete) throw new Error("CHAIN_COMPLETE");
     if (state.version !== input.expectedVersion) throw new Error("STALE_TURN");
-    if (
-      !Number.isInteger(input.slotNumber) ||
-      input.slotNumber < 1 ||
-      input.slotNumber > 50
-    ) {
+    if (!Number.isSafeInteger(input.slotNumber) || input.slotNumber < 1) {
       throw new Error("INVALID_SLOT");
     }
 
     const participants = await loadParticipants(client);
+    if (input.slotNumber > participants.length) throw new Error("INVALID_SLOT");
     const openedResult = await client.query<{
       drawer_id: string;
       provider_id: string;
@@ -289,6 +299,58 @@ async function writeAudit(
   );
 }
 
+export async function addParticipant(
+  { id, name, photo }: { id: string; name: string; photo: Buffer },
+  actor: { id: string; name: string },
+) {
+  return withTransaction(async (client) => {
+    await lockEvent(client);
+    const existing = await client.query<{ name: string }>(
+      "SELECT name FROM participants WHERE event_id = $1 AND id = $2",
+      [DEFAULT_EVENT_ID, id],
+    );
+    if (existing.rows[0]) return { name: existing.rows[0].name };
+
+    await client.query(
+      `INSERT INTO participants (id, event_id, name, initials, avatar_tone, sort_order, photo_webp)
+       SELECT $2, $1, $3, $4, 0, coalesce(max(sort_order), 0) + 1, $5
+       FROM participants WHERE event_id = $1`,
+      [
+        DEFAULT_EVENT_ID,
+        id,
+        name,
+        Array.from(name).slice(0, 2).join(""),
+        photo,
+      ],
+    );
+    await client.query(
+      `UPDATE pool_states SET version = version + 1, updated_at = now()
+       WHERE event_id = $1 AND NOT complete`,
+      [DEFAULT_EVENT_ID],
+    );
+    await client.query("UPDATE events SET updated_at = now() WHERE id = $1", [
+      DEFAULT_EVENT_ID,
+    ]);
+    await writeAudit(client, actor, "新增參加者", name, "已儲存姓名與照片");
+    return { name };
+  });
+}
+
+export async function getParticipantPhoto(
+  id: string,
+  includeUnrevealed = false,
+) {
+  const result = await db.query<{ photo_webp: Buffer }>(
+    `SELECT p.photo_webp FROM participants p
+     WHERE p.event_id = $1 AND p.id = $2 AND p.photo_webp IS NOT NULL
+       AND ($3 OR EXISTS (
+         SELECT 1 FROM draws d WHERE d.event_id = p.event_id AND d.provider_id = p.id
+       ))`,
+    [DEFAULT_EVENT_ID, id, includeUnrevealed],
+  );
+  return result.rows[0]?.photo_webp;
+}
+
 export async function setEventPaused(
   paused: boolean,
   actor: { id: string; name: string },
@@ -316,16 +378,8 @@ export async function resetEvent(
   actor: { id: string; name: string },
 ) {
   return withTransaction(async (client) => {
-    const locked = await client.query<{ name: string }>(
-      `SELECT e.name
-       FROM events e JOIN pool_states ps ON ps.event_id = e.id
-       WHERE e.id = $1
-       ORDER BY ps.pool
-       FOR UPDATE OF e, ps`,
-      [DEFAULT_EVENT_ID],
-    );
-    const event = locked.rows[0];
-    if (!event || locked.rows.length !== 2) {
+    const event = await lockEvent(client);
+    if (event.pool_count !== 2) {
       throw new Error("EVENT_NOT_CONFIGURED");
     }
     if (confirmation !== event.name) {
@@ -424,13 +478,14 @@ export async function getAdminOverview() {
       const currentDrawer = participants.find(
         (p) => p.id === state.current_participant_id,
       )!;
+      const total = state.complete ? draws[pool].length : participants.length;
       all[pool] = {
         eventName: event.name,
         pool,
         paused: event.paused,
-        total: participants.length,
+        total,
         openedCount: draws[pool].length,
-        remaining: participants.length - draws[pool].length,
+        remaining: total - draws[pool].length,
         complete: state.complete,
         currentDrawer,
         opened: draws[pool],
@@ -446,13 +501,17 @@ export async function getAdminOverview() {
     const statusFor = (pool: GiftPool) =>
       draws[pool].some((draw) => draw.drawer.id === participant.id)
         ? "已完成"
-        : states[pool]!.current_participant_id === participant.id
-          ? "目前接棒"
-          : "待抽";
+        : states[pool]!.complete
+          ? "下一輪"
+          : states[pool]!.current_participant_id === participant.id
+            ? "目前接棒"
+            : "待抽";
     const giftFor = (pool: GiftPool) =>
       draws[pool].some((draw) => draw.provider.id === participant.id)
         ? "已分配"
-        : "已到場";
+        : states[pool]!.complete
+          ? "下一輪"
+          : "已到場";
     return {
       ...participant,
       attendance: "已到場",
@@ -473,7 +532,11 @@ export async function getAdminOverview() {
         inventoryNumber: `${pool === "good" ? "G" : "B"}-${String(index + 1).padStart(3, "0")}`,
         provider: participant,
         inventoryStatus: "已到場",
-        assignmentStatus: assignment ? "已分配" : "待分配",
+        assignmentStatus: assignment
+          ? "已分配"
+          : states[pool]!.complete
+            ? "下一輪"
+            : "待分配",
         slotNumber: assignment?.slotNumber ?? null,
         drawerName: assignment?.drawer.name ?? null,
       };

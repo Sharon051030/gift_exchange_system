@@ -9,11 +9,7 @@ const { draw, limit, principal, state } = vi.hoisted(() => ({
   state: vi.fn(),
 }));
 
-vi.mock("../lib/authorization", () => ({
-  getPrincipal: principal,
-  verifySameOrigin: (request: Request) =>
-    request.headers.get("origin") === new URL(request.url).origin,
-}));
+vi.mock("../lib/auth", () => ({ auth: { api: { getSession: principal } } }));
 vi.mock("../lib/event-repository", () => ({
   executePersistentDraw: draw,
   getPublicState: state,
@@ -71,4 +67,23 @@ it("reports a stale round so the stage can refresh the current drawer", async ()
   const response = await POST(request());
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject({ code: "STALE_TURN" });
+});
+
+it("accepts the configured loopback origin after Next normalizes its URL", async () => {
+  vi.stubEnv("BETTER_AUTH_URL", "http://127.0.0.1:3007");
+  try {
+    const local = (origin: string, host = "127.0.0.1:3007") =>
+      new NextRequest("http://127.0.0.1:3007/api/draws", {
+        method: "POST",
+        headers: { origin, host },
+        body: JSON.stringify(input),
+      });
+    expect((await POST(local("http://127.0.0.1:3007"))).status).toBe(200);
+    expect((await POST(local("http://127.0.0.1:3008"))).status).toBe(403);
+    expect(
+      (await POST(local("http://127.0.0.1:3007", "localhost:3007"))).status,
+    ).toBe(403);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

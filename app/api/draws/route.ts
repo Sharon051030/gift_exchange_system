@@ -35,9 +35,8 @@ export async function POST(request: NextRequest) {
   if (
     (pool !== "good" && pool !== "bad") ||
     typeof slotNumber !== "number" ||
-    !Number.isInteger(slotNumber) ||
+    !Number.isSafeInteger(slotNumber) ||
     slotNumber < 1 ||
-    slotNumber > 50 ||
     typeof expectedVersion !== "string" ||
     !/^\d{1,19}$/.test(expectedVersion) ||
     typeof idempotencyKey !== "string" ||

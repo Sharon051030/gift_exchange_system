@@ -1530,6 +1530,59 @@ progress::-moz-progress-bar {
   background: #e9dfc4;
   font-size: 1.2rem;
 }
+.participant-registration {
+  margin-block: 0 20px;
+  padding: clamp(14px, 2vw, 24px);
+  background: var(--paper-raised);
+  border: 1px solid var(--ink);
+}
+.participant-registration h2 {
+  margin: 0 0 6px;
+}
+.participant-registration p {
+  margin: 0 0 14px;
+  font-size: 0.87rem;
+}
+.participant-registration form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.participant-registration label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.81rem;
+  font-weight: 800;
+}
+.participant-registration input,
+.participant-registration button {
+  min-height: 44px;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+}
+.participant-registration input {
+  width: 100%;
+  padding: 8px;
+  color: var(--ink);
+  background: var(--paper);
+}
+.participant-registration button {
+  padding-inline: 15px;
+  color: var(--paper-raised);
+  background: var(--berry);
+  font-weight: 800;
+}
+.participant-registration p[role="alert"] {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+}
+@media (max-width: 850px) {
+  .participant-registration form {
+    grid-template-columns: 1fr;
+  }
+}
 .table-summary {
   margin-bottom: 9px;
   color: var(--muted-ink);
@@ -1595,6 +1648,12 @@ progress::-moz-progress-bar {
   border: 2px solid var(--paper-raised);
   outline: 1px solid rgba(48, 45, 36, 0.34);
   vertical-align: middle;
+  overflow: hidden;
+}
+.admin-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .admin-empty {
   min-height: 180px;
@@ -2419,8 +2478,70 @@ progress::-moz-progress-bar {
   object-position: center bottom;
 }
 
-.draw-stage-anchor:focus {
-  outline: none;
+.draw-route-handoff {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.draw-route-handoff::before,
+.draw-route-handoff::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: repeating-linear-gradient(
+    132deg,
+    #f8f1df 0 18px,
+    #f3e6cb 18px 20px
+  );
+  animation: draw-handoff-paper 320ms cubic-bezier(0.22, 0.79, 0.35, 1) both;
+}
+
+.draw-route-handoff::before {
+  clip-path: polygon(
+    0 0,
+    58% 0,
+    53% 8%,
+    57% 17%,
+    48% 30%,
+    51% 41%,
+    43% 52%,
+    48% 67%,
+    39% 81%,
+    44% 100%,
+    0 100%
+  );
+  --paper-entry: -100%;
+}
+
+.draw-route-handoff::after {
+  clip-path: polygon(
+    58% 0,
+    100% 0,
+    100% 100%,
+    44% 100%,
+    39% 81%,
+    48% 67%,
+    43% 52%,
+    51% 41%,
+    48% 30%,
+    57% 17%,
+    53% 8%
+  );
+  --paper-entry: 100%;
+}
+
+@keyframes draw-handoff-paper {
+  from {
+    transform: translateX(var(--paper-entry));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .draw-route-handoff {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
@@ -2932,9 +3053,6 @@ a:focus-visible {
   /* React Three Fiber injects inline canvas dimensions; fill the fixed atmosphere layer. */
   width: 100% !important;
   height: 100% !important;
-}
-.quality-button {
-  min-width: 76px;
 }
 .gift-wall {
   perspective: 1500px;

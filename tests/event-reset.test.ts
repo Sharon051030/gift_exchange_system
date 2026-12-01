@@ -15,10 +15,7 @@ describe("activity reset", () => {
 
   it("does not mutate anything when the typed activity name is wrong", async () => {
     database.query.mockResolvedValueOnce({
-      rows: [
-        { name: "Christmas Mystery Gift" },
-        { name: "Christmas Mystery Gift" },
-      ],
+      rows: [{ name: "Christmas Mystery Gift", pool_count: 2 }],
     });
 
     await expect(
@@ -30,10 +27,7 @@ describe("activity reset", () => {
   it("clears the current round, restores both pools, and appends an audit log", async () => {
     database.query
       .mockResolvedValueOnce({
-        rows: [
-          { name: "Christmas Mystery Gift" },
-          { name: "Christmas Mystery Gift" },
-        ],
+        rows: [{ name: "Christmas Mystery Gift", pool_count: 2 }],
       })
       .mockResolvedValueOnce({
         rows: [{ id: "draw-1" }, { id: "draw-2" }],

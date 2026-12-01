@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { authClient } from "@/lib/auth-client";
+
+const rememberedEmailKey = "cmg-login-email-v1";
 
 function safeNext(value: string | null) {
   return value?.startsWith("/") && !value.startsWith("//") ? value : "/admin";
@@ -13,17 +15,26 @@ export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const emailRef = useRef<HTMLInputElement>(null);
-  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    const input = emailRef.current;
+    if (!input || input.value) return;
+    try {
+      input.value = window.localStorage.getItem(rememberedEmailKey) ?? "";
+    } catch {
+      // Login still works when browser storage is disabled.
+    }
+  }, []);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const normalizedEmail = email.trim().toLocaleLowerCase("en-US");
-    if (!normalizedEmail || !normalizedEmail.includes("@") || !password) {
+    const email = emailRef.current?.value.trim() ?? "";
+    if (!email || !email.includes("@") || !password) {
       setError("請輸入完整的電子郵件與密碼。");
       emailRef.current?.focus();
       return;
@@ -31,8 +42,13 @@ export function LoginForm() {
     setBusy(true);
     setError("");
     try {
+      window.localStorage.setItem(rememberedEmailKey, email);
+    } catch {
+      // Login still works when browser storage is disabled.
+    }
+    try {
       const result = await authClient.signIn.email({
-        email: normalizedEmail,
+        email: email.toLocaleLowerCase("en-US"),
         password,
         rememberMe: false,
       });
@@ -63,11 +79,9 @@ export function LoginForm() {
         id="login-email"
         name="email"
         type="email"
-        value={email}
         autoComplete="username"
         inputMode="email"
         aria-invalid={Boolean(error)}
-        onChange={(event) => setEmail(event.target.value)}
       />
       <label htmlFor="login-password">密碼</label>
       <div className="auth-password-field">

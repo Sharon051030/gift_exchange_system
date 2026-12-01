@@ -1,13 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DrawResult, Participant } from "@/lib/demo-store";
 import type { Principal } from "@/lib/authorization";
 import { authClient } from "@/lib/auth-client";
 import type { GiftPool } from "@/lib/draw-engine";
+import { participantPhotoUrl } from "@/lib/participant-photo";
 import { PauseIcon, PlayIcon } from "./Icons";
+import { ParticipantForm } from "./ParticipantForm";
 
 type ModuleId =
   "overview" | "participants" | "gifts" | "control" | "exceptions" | "records";
@@ -301,7 +304,7 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
             >
               {refreshing ? "更新中" : "更新資料"}
             </button>
-            <Link href="/">前往舞台</Link>
+            <Link href="/draw">前往舞台</Link>
             <button
               type="button"
               className="admin-signout"
@@ -370,10 +373,18 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
             {activeModule === "participants" ? (
               <ParticipantsPanel
                 rows={filteredParticipants}
+                total={data.participants.length}
                 query={query}
                 searchRef={searchRef}
                 onQueryChange={setQuery}
                 onClear={clearSearch}
+                onAdded={(name) => {
+                  setQuery("");
+                  setNotice(`已新增 ${name}。`);
+                  void requestOverview().catch(() =>
+                    setError("已儲存參加者，請更新資料以重新載入名單。"),
+                  );
+                }}
               />
             ) : null}
             {activeModule === "gifts" ? (
@@ -583,14 +594,18 @@ function OverviewPanel({
             <span aria-hidden="true">✓</span>
             <div>
               <strong>名單與資格一致</strong>
-              <p>50 位參加者在兩個獎池各有一次抽獎資格。</p>
+              <p>
+                {data.participants.length} 位參加者在兩個獎池各有一次抽獎資格。
+              </p>
             </div>
           </li>
           <li>
             <span aria-hidden="true">✓</span>
             <div>
               <strong>禮物庫存一致</strong>
-              <p>好禮物與壞禮物各 50 份，皆標示已到場。</p>
+              <p>
+                好禮物與壞禮物各 {data.participants.length} 份，皆標示已到場。
+              </p>
             </div>
           </li>
           <li>
@@ -608,22 +623,26 @@ function OverviewPanel({
 
 function ParticipantsPanel({
   rows,
+  total,
   query,
   searchRef,
   onQueryChange,
   onClear,
+  onAdded,
 }: {
   rows: ParticipantRow[];
+  total: number;
   query: string;
   searchRef: React.RefObject<HTMLInputElement | null>;
   onQueryChange: (value: string) => void;
   onClear: () => void;
+  onAdded: (name: string) => void;
 }) {
   return (
     <>
       <SectionHeader
         title="參加者管理"
-        description="名單固定為 50 人；搜尋只在瀏覽器內篩選，不會把姓名寫入網址。"
+        description="參加者名單與照片"
         action={
           <div className="admin-search">
             <label htmlFor="participant-search">搜尋姓名或編號</label>
@@ -649,8 +668,9 @@ function ParticipantsPanel({
           </div>
         }
       />
+      <ParticipantForm onAdded={onAdded} />
       <div className="table-summary" role="status">
-        顯示 {rows.length} / 50 位參加者
+        顯示 {rows.length} / {total} 位參加者
       </div>
       <div className="admin-table-wrap">
         <table>
@@ -665,37 +685,50 @@ function ParticipantsPanel({
             </tr>
           </thead>
           <tbody>
-            {rows.map((participant) => (
-              <tr key={participant.id}>
-                <th scope="row">
-                  <span
-                    className={`admin-avatar tone-${participant.avatarTone}`}
-                    aria-hidden="true"
-                  >
-                    {participant.initials}
-                  </span>
-                  <span>
-                    <strong>{participant.name}</strong>
-                    <small>{participant.id}</small>
-                  </span>
-                </th>
-                <td>
-                  <StatusTag value={participant.attendance} />
-                </td>
-                <td>
-                  <StatusTag value={participant.goodDrawStatus} />
-                </td>
-                <td>
-                  <StatusTag value={participant.badDrawStatus} />
-                </td>
-                <td>
-                  <StatusTag value={participant.goodGiftStatus} />
-                </td>
-                <td>
-                  <StatusTag value={participant.badGiftStatus} />
-                </td>
-              </tr>
-            ))}
+            {rows.map((participant) => {
+              const photoUrl = participantPhotoUrl(participant);
+              return (
+                <tr key={participant.id}>
+                  <th scope="row">
+                    <span
+                      className={`admin-avatar tone-${participant.avatarTone}`}
+                      aria-hidden="true"
+                    >
+                      {photoUrl ? (
+                        <Image
+                          src={photoUrl}
+                          alt=""
+                          width={40}
+                          height={40}
+                          unoptimized={participant.hasPhoto}
+                        />
+                      ) : (
+                        participant.initials
+                      )}
+                    </span>
+                    <span>
+                      <strong>{participant.name}</strong>
+                      <small>{participant.id}</small>
+                    </span>
+                  </th>
+                  <td>
+                    <StatusTag value={participant.attendance} />
+                  </td>
+                  <td>
+                    <StatusTag value={participant.goodDrawStatus} />
+                  </td>
+                  <td>
+                    <StatusTag value={participant.badDrawStatus} />
+                  </td>
+                  <td>
+                    <StatusTag value={participant.goodGiftStatus} />
+                  </td>
+                  <td>
+                    <StatusTag value={participant.badGiftStatus} />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {rows.length === 0 ? (
@@ -841,7 +874,7 @@ function ControlPanel({
             <h2>最近接棒</h2>
             <p>重播只讀取既有結果，不會再次抽獎。</p>
           </div>
-          <Link className="text-action" href="/">
+          <Link className="text-action" href="/draw">
             開啟舞台畫面
           </Link>
         </div>
@@ -1026,7 +1059,10 @@ function ResetActivityDialog({
 
 function ExceptionsPanel({ data }: { data: AdminData }) {
   const policies = [
-    ["臨時加入", "先暫停未完成獎池，重新檢查名額、禮物與接棒可行性。"],
+    [
+      "臨時加入",
+      "在參加者管理上傳姓名和照片。新成員會加入未結束的獎池，已結束的獎池於下一輪納入。",
+    ],
     ["少帶禮物", "優先補入備用禮物；否則調整該池資格，不把欠繳算進庫存。"],
     ["第三擊斷線", "使用相同請求代碼查詢原結果，不產生第二筆抽獎。"],
     ["接棒無解", "阻止交易，顯示差額與可採取的補禮、資格調整或暫停方案。"],

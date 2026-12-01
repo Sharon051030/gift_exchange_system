@@ -6,6 +6,7 @@ export type Participant = {
   initials: string;
   avatarTone: number;
   message: string;
+  hasPhoto?: boolean;
 };
 
 export type DrawResult = {

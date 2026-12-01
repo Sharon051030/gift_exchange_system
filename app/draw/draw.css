@@ -1,0 +1,247 @@
+.draw-stage {
+  --draw-cream: #f8f1df;
+  --draw-pine: #42563d;
+  --draw-red: #a9363a;
+  --draw-gold: #c89b5c;
+  --draw-edge: #b6a389;
+  background:
+    radial-gradient(ellipse at 50% 14%, #fff9ec 0, transparent 58%),
+    repeating-linear-gradient(145deg, #79562b06 0 1px, transparent 1px 4px),
+    var(--draw-cream);
+  color: #302b22;
+}
+
+.draw-stage .status-rail {
+  min-height: 64px;
+  background: #fbf5e8;
+  border-bottom: 3px double var(--draw-pine);
+  box-shadow: none;
+}
+
+.draw-stage .stage-brand {
+  color: var(--draw-pine);
+  text-decoration: none;
+}
+
+.draw-stage .stage-brand:hover {
+  color: var(--draw-red);
+}
+
+.draw-stage .pool-switch button.active {
+  background: var(--draw-red);
+}
+
+.draw-stage .stage-intro {
+  justify-content: flex-end;
+  padding-top: clamp(14px, 2.2vw, 26px);
+  padding-bottom: clamp(8px, 1vw, 14px);
+}
+
+.draw-stage .turn-instruction {
+  min-height: 2em;
+  font-size: clamp(0.84rem, 1.3vw, 1rem);
+  color: var(--draw-pine);
+}
+
+.draw-stage .draw-mosaic {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-rows: clamp(110px, 10.9vw, 164px);
+  gap: clamp(7px, 0.8vw, 13px);
+  perspective: none;
+  padding-inline: clamp(14px, 2.35vw, 28px);
+}
+
+.draw-mosaic-cell {
+  min-width: 0;
+  min-height: 0;
+  grid-column: var(--wide-column);
+  grid-row: var(--wide-row);
+  animation: mosaic-place 460ms cubic-bezier(0.2, 0.7, 0.24, 1) var(--box-delay)
+    both;
+}
+
+.draw-stage .draw-mosaic .gift-slot {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 3px;
+  aspect-ratio: auto;
+  border: 1px solid #634e3e;
+  background: #a27a55;
+  box-shadow:
+    0 2px 0 #65432d55,
+    0 3px 7px #442b1c26;
+  transform-style: flat;
+}
+
+.draw-stage .draw-mosaic .gift-slot::after {
+  position: absolute;
+  z-index: 1;
+  inset: 4px;
+  width: auto;
+  height: auto;
+  border: 1px solid #ffffe0a8;
+  border-radius: 2px;
+  background: none;
+  pointer-events: none;
+}
+
+.draw-stage .draw-mosaic .gift-slot:not(:disabled):hover,
+.draw-stage .draw-mosaic .gift-slot:focus-visible {
+  transform: translateY(-3px) rotate(-0.35deg);
+  box-shadow: 0 5px 9px #3e261e55;
+}
+
+.draw-stage .draw-mosaic .gift-slot:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.draw-stage .gift-slot .slot-number {
+  inset: 8px auto auto 8px;
+  min-width: 2ch;
+  transform: none;
+  padding: 4px 6px;
+  background: var(--draw-cream);
+  border: 1px solid #6e4b3680;
+  border-radius: 2px;
+  box-shadow: 0 1px 2px #2f13083a;
+  font-size: clamp(0.83rem, 1.35vw, 1.25rem);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.mosaic-cover {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transform-origin: 50% 14%;
+  transition: transform 180ms ease;
+}
+
+.mosaic-cover img {
+  object-fit: cover;
+  object-position: center 43%;
+}
+
+.mosaic-cover[data-cover="4"] img {
+  object-position: 85% 43%;
+}
+
+.draw-stage .hit-1 .mosaic-cover {
+  transform: scale(0.97);
+}
+.draw-stage .hit-2 .mosaic-cover,
+.draw-stage .draw-pending .mosaic-cover {
+  transform: scale(0.94) rotate(-0.8deg);
+}
+.draw-stage .breaking .mosaic-cover {
+  animation: mosaic-paper-peel 720ms ease-in both;
+}
+
+.draw-stage .hit-2 .crack {
+  filter: drop-shadow(9px 11px 0 var(--ink)) drop-shadow(-7px 8px 0 var(--ink));
+  transform: scale(1.3) rotate(5deg);
+}
+
+.draw-stage .draw-mosaic .gift-slot.opened {
+  display: block;
+  background: var(--draw-pine);
+}
+
+.draw-stage .draw-mosaic .gift-slot.opened::after {
+  border-color: var(--draw-gold);
+  inset: 4px;
+}
+
+.draw-stage .slot-avatar {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+}
+
+.draw-stage .slot-avatar img,
+.draw-stage .portrait img {
+  object-fit: cover;
+  object-position: center 39%;
+}
+
+.draw-stage .portrait {
+  position: relative;
+  overflow: hidden;
+}
+
+@keyframes mosaic-place {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mosaic-paper-peel {
+  30% {
+    opacity: 1;
+    transform: perspective(360px) rotateX(-17deg) scale(0.98);
+  }
+  to {
+    opacity: 0;
+    transform: perspective(360px) translateY(-22%) rotateX(-74deg) scale(1.07);
+  }
+}
+
+@media (max-width: 1050px) {
+  .draw-stage .draw-mosaic {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-auto-rows: clamp(106px, 15.6vw, 162px);
+  }
+  .draw-mosaic-cell {
+    grid-column: var(--tablet-column);
+    grid-row: var(--tablet-row);
+  }
+}
+
+@media (max-width: 600px) {
+  .draw-stage .draw-mosaic {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: clamp(102px, 31.2vw, 157px);
+  }
+  .draw-mosaic-cell {
+    grid-column: var(--phone-column);
+    grid-row: var(--phone-row);
+  }
+  .draw-stage .stage-intro {
+    padding-inline: 15px;
+  }
+  .draw-stage .gift-slot .slot-number {
+    inset: 6px auto auto 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .draw-stage .draw-mosaic-cell,
+  .draw-stage .gift-slot.breaking,
+  .draw-stage .gift-slot.draw-pending,
+  .draw-stage .breaking .mosaic-cover {
+    animation: none;
+  }
+  .draw-stage .draw-mosaic .gift-slot,
+  .draw-stage .mosaic-cover {
+    transition: none;
+  }
+  .draw-stage .draw-mosaic .gift-slot:not(:disabled):hover,
+  .draw-stage .draw-mosaic .gift-slot:focus-visible,
+  .draw-stage .hit-1 .mosaic-cover,
+  .draw-stage .hit-2 .mosaic-cover,
+  .draw-stage .draw-pending .mosaic-cover {
+    transform: none;
+  }
+}

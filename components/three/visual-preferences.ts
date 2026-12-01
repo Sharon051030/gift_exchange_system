@@ -1,11 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 export type QualityLevel = "high" | "standard" | "low";
-
-const STORAGE_KEY = "cmg-visual-quality-v1";
-const QUALITY_ORDER: QualityLevel[] = ["standard", "high", "low"];
 
 function detectDefaultQuality(): QualityLevel {
   const hardwareConcurrency = navigator.hardwareConcurrency ?? 4;
@@ -39,7 +36,7 @@ function supportsWebGl() {
   }
 }
 
-export function useVisualPreferences() {
+export function useVisualPreferences(useSavedQuality = false) {
   const [quality, setQualityState] = useState<QualityLevel>("standard");
   const [reducedMotion, setReducedMotion] = useState(false);
   const [webglAvailable, setWebglAvailable] = useState(false);
@@ -48,20 +45,21 @@ export function useVisualPreferences() {
   useEffect(() => {
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
     let savedQuality: string | null = null;
-    try {
-      savedQuality = window.localStorage.getItem(STORAGE_KEY);
-    } catch {
-      // Private browsing and locked-down storage must not block the experience.
+    if (useSavedQuality) {
+      try {
+        savedQuality = window.localStorage.getItem("cmg-visual-quality-v1");
+      } catch {
+        // Some browsers block access to local storage.
+      }
     }
-    const nextQuality =
+    const initialQuality =
       savedQuality === "high" ||
       savedQuality === "standard" ||
       savedQuality === "low"
         ? savedQuality
         : detectDefaultQuality();
-
     const initializationFrame = window.requestAnimationFrame(() => {
-      setQualityState(nextQuality);
+      setQualityState(initialQuality);
       setReducedMotion(motionQuery.matches);
       setWebglAvailable(supportsWebGl());
       setVisualReady(true);
@@ -75,26 +73,7 @@ export function useVisualPreferences() {
       window.cancelAnimationFrame(initializationFrame);
       motionQuery.removeEventListener("change", handleMotionChange);
     };
-  }, []);
+  }, [useSavedQuality]);
 
-  const cycleQuality = useCallback(() => {
-    setQualityState((current) => {
-      const currentIndex = QUALITY_ORDER.indexOf(current);
-      const next = QUALITY_ORDER[(currentIndex + 1) % QUALITY_ORDER.length]!;
-      try {
-        window.localStorage.setItem(STORAGE_KEY, next);
-      } catch {
-        // The in-memory preference still works when persistent storage is unavailable.
-      }
-      return next;
-    });
-  }, []);
-
-  return { quality, reducedMotion, webglAvailable, visualReady, cycleQuality };
-}
-
-export function qualityLabel(quality: QualityLevel) {
-  if (quality === "high") return "高畫質";
-  if (quality === "low") return "省電";
-  return "標準";
+  return { quality, reducedMotion, webglAvailable, visualReady };
 }

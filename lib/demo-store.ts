@@ -39,7 +39,58 @@ const familyNames = [
   "蔡",
   "楊",
 ];
-const givenNames = ["安安", "小冬", "沐晴", "子樂", "品妍"];
+const givenNames = [
+  "予安",
+  "宥辰",
+  "沐晴",
+  "子樂",
+  "品妍",
+  "昱廷",
+  "可歆",
+  "祐誠",
+  "若寧",
+  "采薇",
+  "思妤",
+  "冠宇",
+  "怡珊",
+  "哲維",
+  "庭萱",
+  "承皓",
+  "佳穎",
+  "彥廷",
+  "郁涵",
+  "品睿",
+  "書瑤",
+  "柏翰",
+  "雅婷",
+  "致遠",
+  "欣怡",
+  "睿宸",
+  "舒涵",
+  "宇謙",
+  "依庭",
+  "子晴",
+  "彥霖",
+  "柏宇",
+  "亭妤",
+  "鈺婷",
+  "志豪",
+  "哲瑋",
+  "俞安",
+  "育翔",
+  "詠晴",
+  "奕廷",
+  "宜庭",
+  "政勳",
+  "美翎",
+  "佩芸",
+  "宣佑",
+  "彥伶",
+  "明軒",
+  "倩如",
+  "皓鈞",
+  "芷昕",
+];
 const messages = [
   "願你的聖誕節，有好吃的蛋糕，也有剛剛好的驚喜。",
   "把今年的辛苦留在雪裡，把明年的好運帶回家。",
@@ -51,7 +102,7 @@ const messages = [
 export function createParticipants(): Participant[] {
   return Array.from({ length: 50 }, (_, index) => {
     const familyName = familyNames[index % familyNames.length]!;
-    const givenName = givenNames[Math.floor(index / familyNames.length)]!;
+    const givenName = givenNames[index]!;
     const name = `${familyName}${givenName}`;
     return {
       id: `p-${String(index + 1).padStart(2, "0")}`,

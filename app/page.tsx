@@ -1,5 +1,5 @@
-import { ChristmasExperience } from "@/components/ChristmasExperience";
+import { OpeningCover } from "@/components/OpeningCover";
 
 export default function HomePage() {
-  return <ChristmasExperience />;
+  return <OpeningCover />;
 }

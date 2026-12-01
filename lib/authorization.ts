@@ -51,5 +51,18 @@ export function verifySameOrigin(request: Request) {
     return false;
   }
   if (!origin) return process.env.NODE_ENV !== "production";
-  return origin === new URL(request.url).origin;
+  const target = new URL(request.url);
+  if (origin === target.origin) return true;
+
+  // Next normalizes the request URL to localhost but the browser keeps the literal loopback IP.
+  const baseUrl = process.env.BETTER_AUTH_URL;
+  const configured = baseUrl && URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+  return Boolean(
+    configured?.hostname === "127.0.0.1" &&
+    target.hostname === "localhost" &&
+    configured.protocol === target.protocol &&
+    configured.port === target.port &&
+    request.headers.get("host") === configured.host &&
+    origin === configured.origin,
+  );
 }

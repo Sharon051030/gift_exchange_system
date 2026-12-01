@@ -9,16 +9,17 @@ import {
   useReducer,
   useRef,
   useState,
-  type ReactNode,
+  type CSSProperties,
 } from "react";
 import type { DrawResult, Participant } from "@/lib/demo-store";
 import type { GiftPool } from "@/lib/draw-engine";
+import { buildGiftMosaic } from "@/lib/draw-mosaic";
+import { participantPhotoUrl } from "@/lib/participant-photo";
 import {
   INITIAL_INTERACTION,
   interactionReducer,
   tapCountFor,
 } from "@/lib/experience-machine";
-import { OPENING_TIMELINE } from "@/lib/opening-experience";
 import {
   CloseIcon,
   ExpandIcon,
@@ -28,18 +29,10 @@ import {
   VolumeIcon,
 } from "./Icons";
 import {
-  qualityLabel,
   useVisualPreferences,
   type QualityLevel,
 } from "./three/visual-preferences";
 
-const OpeningThreeScene = dynamic(
-  () =>
-    import("./three/OpeningThreeScene").then(
-      (module) => module.OpeningThreeScene,
-    ),
-  { ssr: false },
-);
 const StageAtmosphere = dynamic(
   () =>
     import("./three/ChristmasThreeScene").then(
@@ -76,7 +69,39 @@ type EventState = {
   canControl: boolean;
 };
 
-type LoadStatus = "idle" | "loading" | "ready" | "error";
+type LoadStatus = "loading" | "ready" | "error";
+
+const COVER_ORDER = [1, 7, 9, 2, 5, 6, 8, 4, 3, 9, 1, 2, 7];
+
+function GiftPortrait({
+  participant,
+  className,
+  portraitOnly = false,
+}: {
+  participant: Participant;
+  className: string;
+  portraitOnly?: boolean;
+}) {
+  const src = participantPhotoUrl(participant);
+  return (
+    <span
+      className={`${className} tone-${participant.avatarTone}`}
+      aria-hidden="true"
+    >
+      {src ? (
+        <Image
+          src={src}
+          alt=""
+          fill
+          unoptimized={participant.hasPhoto}
+          sizes="(max-width: 650px) 67vw, 28vw"
+        />
+      ) : portraitOnly ? null : (
+        participant.initials
+      )}
+    </span>
+  );
+}
 function usePaperSound(enabled: boolean) {
   return useCallback(
     (kind: "tap" | "reveal") => {
@@ -116,11 +141,10 @@ function usePaperSound(enabled: boolean) {
   );
 }
 
-export function ChristmasExperience() {
-  const [stageVisible, setStageVisible] = useState(false);
-  const [pool, setPool] = useState<GiftPool>("good");
+export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
+  const [pool, setPool] = useState<GiftPool>(initialPool);
   const [eventState, setEventState] = useState<EventState | null>(null);
-  const [loadStatus, setLoadStatus] = useState<LoadStatus>("idle");
+  const [loadStatus, setLoadStatus] = useState<LoadStatus>("loading");
   const [errorMessage, setErrorMessage] = useState("");
   const [interaction, dispatchInteraction] = useReducer(
     interactionReducer,
@@ -129,12 +153,12 @@ export function ChristmasExperience() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [pauseBusy, setPauseBusy] = useState(false);
   const requestKeyRef = useRef("");
-  const stageRef = useRef<HTMLDivElement>(null);
+  const pendingDrawRef = useRef(false);
+  const pendingLoadRef = useRef<AbortController | null>(null);
   const revealTimerRef = useRef<number | null>(null);
   const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const playSound = usePaperSound(soundEnabled);
-  const { quality, reducedMotion, webglAvailable, visualReady, cycleQuality } =
-    useVisualPreferences();
+  const { quality, reducedMotion, webglAvailable } = useVisualPreferences();
 
   const activeSlot = interaction.slotNumber;
   const tapCount = tapCountFor(interaction.phase);
@@ -166,17 +190,23 @@ export function ChristmasExperience() {
   }, [interaction.phase, reducedMotion]);
 
   const loadState = useCallback(async (selectedPool: GiftPool) => {
+    pendingLoadRef.current?.abort();
+    const controller = new AbortController();
+    pendingLoadRef.current = controller;
     setLoadStatus("loading");
     setErrorMessage("");
     try {
       const response = await fetch(`/api/event/state?pool=${selectedPool}`, {
         cache: "no-store",
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error("活動狀態暫時無法載入。請再試一次。");
       const state = (await response.json()) as EventState;
+      if (controller.signal.aborted) return;
       setEventState(state);
       setLoadStatus("ready");
     } catch (error) {
+      if (controller.signal.aborted) return;
       setErrorMessage(
         error instanceof Error
           ? error.message
@@ -186,25 +216,13 @@ export function ChristmasExperience() {
     }
   }, []);
 
-  const scrollToStage = useCallback(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    stage.focus({ preventScroll: true });
-    stage.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth" });
-  }, [reducedMotion]);
-
   useEffect(() => {
-    if (stageVisible) scrollToStage();
-  }, [stageVisible, scrollToStage]);
-
-  function enterStage() {
-    if (stageVisible) {
-      scrollToStage();
-      return;
-    }
-    setStageVisible(true);
-    void loadState(pool);
-  }
+    const timer = window.setTimeout(() => void loadState(initialPool), 0);
+    return () => {
+      window.clearTimeout(timer);
+      pendingLoadRef.current?.abort();
+    };
+  }, [initialPool, loadState]);
 
   function resetInteraction() {
     dispatchInteraction({ type: "RESET" });
@@ -214,6 +232,7 @@ export function ChristmasExperience() {
   function choosePool(nextPool: GiftPool) {
     if (
       nextPool === pool ||
+      pendingDrawRef.current ||
       interaction.phase === "draw-pending" ||
       interaction.phase === "breaking" ||
       revealVisible
@@ -222,11 +241,17 @@ export function ChristmasExperience() {
     }
     resetInteraction();
     setPool(nextPool);
+    window.history.replaceState(
+      null,
+      "",
+      nextPool === "bad" ? "/draw?pool=bad" : "/draw",
+    );
     void loadState(nextPool);
   }
 
   async function submitDraw(slotNumber: number) {
-    if (!eventState) return;
+    if (!eventState || pendingDrawRef.current) return;
+    pendingDrawRef.current = true;
     setErrorMessage("");
     try {
       const response = await fetch("/api/draws", {
@@ -263,14 +288,15 @@ export function ChristmasExperience() {
       setErrorMessage(
         error instanceof Error ? error.message : "目前無法確認驚喜，請重試。",
       );
+    } finally {
+      pendingDrawRef.current = false;
     }
   }
 
   function handleSlot(slotNumber: number, trigger: HTMLButtonElement) {
     if (
       !eventState ||
-      eventState.paused ||
-      eventState.complete ||
+      pendingDrawRef.current ||
       interaction.phase === "draw-pending" ||
       interaction.phase === "breaking" ||
       revealVisible
@@ -285,6 +311,7 @@ export function ChristmasExperience() {
       dispatchInteraction({ type: "REPLAY", draw: opened });
       return;
     }
+    if (eventState.paused || eventState.complete) return;
     if (activeSlot !== null && activeSlot !== slotNumber) return;
     if (interaction.phase === "ready") {
       requestKeyRef.current = crypto.randomUUID();
@@ -357,39 +384,15 @@ export function ChristmasExperience() {
     );
   }
 
-  const page = (stage: ReactNode) => (
-    <main>
-      <Cover
-        onEnter={enterStage}
-        stageVisible={stageVisible}
-        coveredByDialog={revealVisible}
-        quality={quality}
-        reducedMotion={reducedMotion}
-        webglAvailable={webglAvailable}
-        visualReady={visualReady}
-      />
-      {stageVisible ? (
-        <div
-          ref={stageRef}
-          id="draw-stage"
-          className="draw-stage-anchor"
-          tabIndex={-1}
-        >
-          {stage}
-        </div>
-      ) : null}
-    </main>
-  );
-
-  if (!stageVisible) return page(null);
-
   if (loadStatus !== "ready" || !eventState) {
-    return page(
-      <section className="loading-page" aria-label="抽獎舞台載入狀態">
+    return (
+      <main className="loading-page draw-loading" aria-label="抽獎舞台載入狀態">
         <div className="loading-gift" aria-hidden="true">
           <span />
         </div>
-        <p>聖誕驚喜裝訂中……</p>
+        {loadStatus === "loading" ? (
+          <p role="status">聖誕驚喜裝訂中……</p>
+        ) : null}
         {loadStatus === "error" ? (
           <div className="load-error" role="alert">
             <p>{errorMessage}</p>
@@ -402,27 +405,30 @@ export function ChristmasExperience() {
             </button>
           </div>
         ) : null}
-      </section>,
+      </main>
     );
   }
 
   const openedBySlot = new Map(
     eventState.opened.map((draw) => [draw.slotNumber, draw]),
   );
+  const desktopMosaic = buildGiftMosaic(eventState.total, 8);
+  const tabletMosaic = buildGiftMosaic(eventState.total, 5);
+  const phoneMosaic = buildGiftMosaic(eventState.total, 3);
 
-  return page(
-    <section className="stage-page" aria-label="交換禮物抽獎舞台">
+  return (
+    <main className="stage-page draw-stage" aria-label="交換禮物抽獎舞台">
       {webglAvailable ? (
         <StageAtmosphere quality={quality} reducedMotion={reducedMotion} />
       ) : null}
       <div className="stage-shell" inert={revealVisible ? true : undefined}>
         <header className="status-rail">
-          <div className="stage-brand">
+          <Link className="stage-brand" href="/" aria-label="返回交換禮物首頁">
             <span className="brand-sprig" aria-hidden="true">
               ✦
             </span>
             {eventState.eventName}
-          </div>
+          </Link>
           <div className="pool-switch" aria-label="選擇禮物獎池">
             <button
               type="button"
@@ -465,15 +471,6 @@ export function ChristmasExperience() {
             </button>
             <button
               type="button"
-              className="icon-button quality-button"
-              aria-label={`切換特效品質，目前為${qualityLabel(quality)}`}
-              onClick={cycleQuality}
-            >
-              <span aria-hidden="true">✦</span>
-              <span className="action-label">{qualityLabel(quality)}</span>
-            </button>
-            <button
-              type="button"
               className="icon-button"
               aria-label="切換全螢幕"
               onClick={() => void toggleFullscreen()}
@@ -497,12 +494,9 @@ export function ChristmasExperience() {
         </header>
 
         <section className="stage-intro" aria-labelledby="wall-title">
-          <div>
-            <p className="stage-kicker">
-              {pool === "good" ? "GOOD GIFT WALL" : "MYSTERY GIFT WALL"}
-            </p>
-            <h1 id="wall-title">選一份，連續戳三次</h1>
-          </div>
+          <h1 id="wall-title" className="sr-only">
+            交換禮物抽獎
+          </h1>
           <div className="turn-instruction" aria-live="polite">
             {eventState.complete
               ? "本獎池已完成完整接棒循環"
@@ -511,7 +505,9 @@ export function ChristmasExperience() {
                   ? `第 ${activeSlot} 格：包裝正式破裂`
                   : interaction.phase === "draw-pending"
                     ? `第 ${activeSlot} 格：正在向伺服器確認結果`
-                    : `第 ${activeSlot} 格：已戳 ${tapCount} / 3 次`
+                    : interaction.draw
+                      ? `第 ${activeSlot} 格：已揭曉`
+                      : `第 ${activeSlot} 格：已戳 ${tapCount} / 3 次`
                 : `還有 ${eventState.remaining} 份驚喜等待揭曉`}
           </div>
         </section>
@@ -539,19 +535,22 @@ export function ChristmasExperience() {
           <section className="complete-card" role="status">
             <p>Merry Christmas</p>
             <h2>{pool === "good" ? "好禮物" : "壞禮物"}接棒完成</h2>
-            <span>50 位參加者都已完成，循環回到起點。</span>
+            <span>{eventState.total} 位參加者都已完成，循環回到起點。</span>
           </section>
         ) : null}
 
         <section
-          className="gift-wall"
+          className="gift-wall draw-mosaic"
+          key={eventState.pool}
           aria-label={`${pool === "good" ? "好禮物" : "壞禮物"}格子牆`}
           aria-busy={committing}
         >
           {Array.from({ length: eventState.total }, (_, index) => {
             const slotNumber = index + 1;
-            const opened = openedBySlot.get(slotNumber);
             const isActive = activeSlot === slotNumber;
+            const breaking = isActive && interaction.phase === "breaking";
+            const opened = breaking ? undefined : openedBySlot.get(slotNumber);
+            const cover = COVER_ORDER[index % COVER_ORDER.length];
             const lockedByOther = activeSlot !== null && !isActive;
             const slotState = opened
               ? "opened"
@@ -565,68 +564,90 @@ export function ChristmasExperience() {
                 interaction.phase === "hit-2" ||
                 interaction.phase === "draw-pending" ||
                 interaction.phase === "breaking");
+            const position = {
+              "--wide-column": desktopMosaic[index].column,
+              "--wide-row": desktopMosaic[index].row,
+              "--tablet-column": tabletMosaic[index].column,
+              "--tablet-row": tabletMosaic[index].row,
+              "--phone-column": phoneMosaic[index].column,
+              "--phone-row": phoneMosaic[index].row,
+              "--box-delay": `${Math.min(index, 20) * 23}ms`,
+            } as CSSProperties;
             return (
-              <button
+              <div
                 key={slotNumber}
-                type="button"
-                className={`gift-slot pattern-${index % 6} ${slotState}`}
-                disabled={
-                  !opened &&
-                  (eventState.paused ||
-                    eventState.complete ||
-                    lockedByOther ||
-                    committing ||
-                    interaction.phase === "breaking")
-                }
-                aria-label={
-                  opened
-                    ? `第 ${slotNumber} 格，已揭曉 ${opened.provider.name}，按下可重播`
-                    : `第 ${slotNumber} 格，${isActive ? `已戳 ${tapCount} 次` : "未開啟"}`
-                }
-                onClick={(event) => handleSlot(slotNumber, event.currentTarget)}
+                className="draw-mosaic-cell"
+                style={position}
               >
-                {opened ? (
-                  <>
-                    <span
-                      className={`slot-avatar tone-${opened.provider.avatarTone}`}
-                      aria-hidden="true"
-                    >
-                      {opened.provider.initials}
-                    </span>
-                    <span className="opened-name">{opened.provider.name}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="slot-depth" aria-hidden="true" />
-                    <span className="slot-ribbon" aria-hidden="true" />
-                    <span className="slot-number">
-                      {String(slotNumber).padStart(2, "0")}
-                    </span>
-                    {!webglAvailable && isActive ? (
-                      <span className="crack" aria-hidden="true" />
-                    ) : null}
-                    {showPunchEffect ? (
-                      <PunchThreeEffect
-                        phase={
-                          interaction.phase as
-                            "hit-1" | "hit-2" | "draw-pending" | "breaking"
-                        }
-                        quality={quality}
-                        reducedMotion={reducedMotion}
-                      />
-                    ) : null}
-                    {interaction.phase === "draw-pending" && isActive ? (
-                      <span className="slot-status">向伺服器確認中</span>
-                    ) : interaction.phase === "breaking" && isActive ? (
-                      <span className="slot-status">驚喜揭曉</span>
-                    ) : isActive ? (
-                      <span className="slot-status">
-                        再戳 {3 - tapCount} 次
+                <button
+                  type="button"
+                  className={`gift-slot ${slotState}`}
+                  disabled={
+                    !opened &&
+                    (eventState.paused ||
+                      eventState.complete ||
+                      lockedByOther ||
+                      committing ||
+                      interaction.phase === "breaking")
+                  }
+                  aria-label={
+                    opened
+                      ? `第 ${slotNumber} 格，已揭曉 ${opened.provider.name}，按下可重播`
+                      : `第 ${slotNumber} 格，${isActive ? `已戳 ${tapCount} 次` : "未開啟"}`
+                  }
+                  onClick={(event) =>
+                    handleSlot(slotNumber, event.currentTarget)
+                  }
+                >
+                  {opened ? (
+                    <GiftPortrait
+                      participant={opened.provider}
+                      className="slot-avatar"
+                      portraitOnly
+                    />
+                  ) : (
+                    <>
+                      <span className="slot-number" aria-hidden="true">
+                        {String(slotNumber).padStart(2, "0")}
                       </span>
-                    ) : null}
-                  </>
-                )}
-              </button>
+                      <span
+                        className="mosaic-cover"
+                        data-cover={cover}
+                        aria-hidden="true"
+                      >
+                        <Image
+                          src={`/assets/draw/cover-${cover}.webp`}
+                          alt=""
+                          fill
+                          sizes="(max-width: 600px) 67vw, (max-width: 1050px) 40vw, 25vw"
+                        />
+                      </span>
+                      {!webglAvailable && isActive ? (
+                        <span className="crack" aria-hidden="true" />
+                      ) : null}
+                      {showPunchEffect ? (
+                        <PunchThreeEffect
+                          phase={
+                            interaction.phase as
+                              "hit-1" | "hit-2" | "draw-pending" | "breaking"
+                          }
+                          quality={quality}
+                          reducedMotion={reducedMotion}
+                        />
+                      ) : null}
+                      {interaction.phase === "draw-pending" && isActive ? (
+                        <span className="slot-status">向伺服器確認中</span>
+                      ) : interaction.phase === "breaking" && isActive ? (
+                        <span className="slot-status">驚喜揭曉</span>
+                      ) : isActive ? (
+                        <span className="slot-status">
+                          再戳 {3 - tapCount} 次
+                        </span>
+                      ) : null}
+                    </>
+                  )}
+                </button>
+              </div>
             );
           })}
         </section>
@@ -645,11 +666,7 @@ export function ChristmasExperience() {
 
         <footer className="stage-footer">
           <span>展示資料 · 結果由伺服器決定</span>
-          <span>
-            {reducedMotion
-              ? "系統已依偏好減少動態效果"
-              : `Three.js 特效：${qualityLabel(quality)}`}
-          </span>
+          {reducedMotion ? <span>系統已依偏好減少動態效果</span> : null}
         </footer>
       </div>
 
@@ -663,189 +680,7 @@ export function ChristmasExperience() {
           webglAvailable={webglAvailable}
         />
       ) : null}
-    </section>,
-  );
-}
-
-function Cover({
-  onEnter,
-  stageVisible,
-  coveredByDialog,
-  quality,
-  reducedMotion,
-  webglAvailable,
-  visualReady,
-}: {
-  onEnter: () => void;
-  stageVisible: boolean;
-  coveredByDialog: boolean;
-  quality: QualityLevel;
-  reducedMotion: boolean;
-  webglAvailable: boolean;
-  visualReady: boolean;
-}) {
-  const [openingMode, setOpeningMode] = useState<
-    "loading" | "playing" | "ready"
-  >("loading");
-  const [sceneReady, setSceneReady] = useState(false);
-  const [sceneInView, setSceneInView] = useState(true);
-  const pageRef = useRef<HTMLElement>(null);
-  const enterButtonRef = useRef<HTMLButtonElement>(null);
-  const focusAfterSkipRef = useRef(false);
-  const sceneStartedRef = useRef(false);
-  const openingTimerRef = useRef<number | null>(null);
-  const bypassOpening = visualReady && (reducedMotion || !webglAvailable);
-  const currentOpeningMode = bypassOpening ? "ready" : openingMode;
-  const showInterface = currentOpeningMode === "ready";
-
-  useEffect(() => {
-    if (!showInterface || !focusAfterSkipRef.current) return;
-    focusAfterSkipRef.current = false;
-    enterButtonRef.current?.focus({ preventScroll: true });
-  }, [showInterface]);
-
-  useEffect(() => {
-    const page = pageRef.current;
-    if (!page) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      setSceneInView(entry.isIntersecting);
-    });
-    observer.observe(page);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (openingTimerRef.current !== null) {
-        window.clearTimeout(openingTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  const handleSceneReady = useCallback(
-    (grain: string) => {
-      pageRef.current?.style.setProperty("--opening-paper", `url("${grain}")`);
-      setSceneReady(true);
-      if (sceneStartedRef.current || reducedMotion) return;
-      sceneStartedRef.current = true;
-      openingTimerRef.current = window.setTimeout(
-        () => setOpeningMode("playing"),
-        OPENING_TIMELINE.minimumLoadingSeconds * 1000,
-      );
-    },
-    [reducedMotion],
-  );
-
-  const updateOpeningProgress = useCallback(
-    (background: number, copy: number) => {
-      const style = pageRef.current?.style;
-      if (!style) return;
-      // A wide, feathered band travels downward on the same clock as the candy.
-      style.setProperty("--wash-top", `${background * 134 - 34}%`);
-      style.setProperty("--wash-bottom", `${background * 134}%`);
-      style.setProperty("--opening-copy-opacity", `${copy}`);
-    },
-    [],
-  );
-
-  const finishOpening = useCallback(() => {
-    sceneStartedRef.current = true;
-    if (openingTimerRef.current !== null) {
-      window.clearTimeout(openingTimerRef.current);
-      openingTimerRef.current = null;
-    }
-    setOpeningMode("ready");
-  }, []);
-
-  return (
-    <header
-      ref={pageRef}
-      className={`opening-page is-${currentOpeningMode}`}
-      data-scene-ready={sceneReady}
-      inert={coveredByDialog ? true : undefined}
-    >
-      <div className="opening-background" aria-hidden="true" />
-      <div className="opening-grain" aria-hidden="true" />
-
-      <div className="opening-utility">
-        {showInterface ? (
-          <Link className="admin-entry" href="/admin">
-            主持控制台
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              focusAfterSkipRef.current = true;
-              finishOpening();
-            }}
-          >
-            略過動畫
-          </button>
-        )}
-      </div>
-
-      <section
-        className="opening-copy"
-        aria-labelledby="cover-title"
-        aria-hidden={!showInterface}
-        inert={!showInterface ? true : undefined}
-      >
-        <h1 id="cover-title">
-          Christmas
-          <span>Mystery Gift</span>
-        </h1>
-        <div className="opening-actions">
-          <button
-            ref={enterButtonRef}
-            className="primary-cta"
-            type="button"
-            disabled={currentOpeningMode !== "ready"}
-            aria-controls={stageVisible ? "draw-stage" : undefined}
-            onClick={onEnter}
-          >
-            前往抽獎
-          </button>
-        </div>
-      </section>
-
-      {showInterface && (!sceneReady || !webglAvailable) ? (
-        <Image
-          className="opening-fallback-art"
-          src="/assets/opening-tree-fallback.png"
-          alt="金色星光環繞的立體聖誕樹與禮物盒"
-          width={1072}
-          height={1434}
-          priority
-          sizes="(max-width: 760px) 92vw, 58vw"
-        />
-      ) : null}
-      {!sceneReady && currentOpeningMode === "loading" ? (
-        <span className="opening-preload" aria-hidden="true">
-          載入聖誕場景中
-        </span>
-      ) : null}
-      {visualReady && webglAvailable ? (
-        <OpeningThreeScene
-          mode={currentOpeningMode}
-          quality={quality}
-          reducedMotion={reducedMotion}
-          inView={sceneInView}
-          onSceneReady={handleSceneReady}
-          onProgress={updateOpeningProgress}
-          onComplete={finishOpening}
-        />
-      ) : null}
-
-      <p className="sr-only" role="status" aria-live="polite">
-        {currentOpeningMode === "loading"
-          ? "載入聖誕場景中"
-          : currentOpeningMode === "playing"
-            ? "聖誕場景生成中"
-            : "聖誕場景已準備完成"}
-      </p>
-    </header>
+    </main>
   );
 }
 
@@ -961,12 +796,7 @@ function RevealDialog({
             <CloseIcon />
           </button>
           <div className="postcard-photo">
-            <span
-              className={`portrait tone-${draw.provider.avatarTone}`}
-              aria-hidden="true"
-            >
-              {draw.provider.initials}
-            </span>
+            <GiftPortrait participant={draw.provider} className="portrait" />
             <small>
               FROM GIFT NO. {String(draw.slotNumber).padStart(2, "0")}
             </small>
