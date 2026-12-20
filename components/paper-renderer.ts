@@ -37,6 +37,18 @@ const { margin, scatterMs } = PAPER_TEAR;
 const fieldScale = 1 + 2 * margin;
 type Projection = (point: PaperPoint) => [number, number, number];
 
+// Fit the entire design inside the paper and extend its edge colours into
+// any extra space, without changing the design's original aspect ratio.
+export function paperTextureFit(
+  width: number,
+  height: number,
+  imageWidth: number,
+  imageHeight: number,
+) {
+  const ratio = width / height / (imageWidth / imageHeight);
+  return { x: Math.max(1, ratio), y: Math.max(1, 1 / ratio) };
+}
+
 function keepInField(point: PaperPoint, field: PaperField): PaperPoint {
   return {
     x: Math.max(field.left, Math.min(field.right, point.x)),
@@ -210,11 +222,16 @@ export function createThreePaper(
   const texture = new THREE.Texture(image);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
-  const ratio = width / height;
-  const crop = new THREE.Vector2(Math.min(1, ratio), Math.min(1, 1 / ratio));
+  const { x, y } = paperTextureFit(
+    width,
+    height,
+    image.naturalWidth,
+    image.naturalHeight,
+  );
+  const fit = new THREE.Vector2(x, y);
   const material = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    uniforms: { paper: { value: texture }, crop: { value: crop } },
+    uniforms: { paper: { value: texture }, fit: { value: fit } },
     vertexShader:
       "" +
       "varying vec2 inkUv;\n" +
@@ -226,12 +243,12 @@ export function createThreePaper(
     fragmentShader:
       "" +
       "uniform sampler2D paper;\n" +
-      "uniform vec2 crop;\n" +
+      "uniform vec2 fit;\n" +
       "varying vec2 inkUv;\n" +
       "varying vec3 paperPosition;\n" +
       "void main() {\n" +
       "  vec3 normal = normalize(cross(dFdx(paperPosition), dFdy(paperPosition)));\n" +
-      "  vec2 uv = (inkUv - .5) * crop + .5;\n" +
+      "  vec2 uv = clamp((inkUv - .5) * fit + .5, 0., 1.);\n" +
       "  vec3 printInk = texture2D(paper, uv).rgb;\n" +
       "  vec3 paperBack = vec3(.84,.77,.64) + printInk * .075;\n" +
       "  float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233))) * 43758.5453);\n" +
@@ -367,16 +384,68 @@ export function createCanvasPaper(
   );
   canvas.width = Math.round(width * fieldScale * dpr);
   canvas.height = Math.round(height * fieldScale * dpr);
-  const crop = Math.max(
-    width / image.naturalWidth,
-    height / image.naturalHeight,
+  const fit = paperTextureFit(
+    width,
+    height,
+    image.naturalWidth,
+    image.naturalHeight,
   );
-  const drawWidth = image.naturalWidth * crop;
-  const drawHeight = image.naturalHeight * crop;
+  const drawWidth = width / fit.x;
+  const drawHeight = height / fit.y;
   const patternX = (width - drawWidth) / 2;
   const patternY = (height - drawHeight) / 2;
-  const ink = () =>
+  const ink = () => {
+    // Extend only the outermost source pixels; the printed image itself is
+    // scaled uniformly and remains completely visible.
+    if (patternX > 0) {
+      context.drawImage(
+        image,
+        0,
+        0,
+        1,
+        image.naturalHeight,
+        0,
+        0,
+        patternX,
+        height,
+      );
+      context.drawImage(
+        image,
+        image.naturalWidth - 1,
+        0,
+        1,
+        image.naturalHeight,
+        patternX + drawWidth,
+        0,
+        patternX,
+        height,
+      );
+    } else if (patternY > 0) {
+      context.drawImage(
+        image,
+        0,
+        0,
+        image.naturalWidth,
+        1,
+        0,
+        0,
+        width,
+        patternY,
+      );
+      context.drawImage(
+        image,
+        0,
+        image.naturalHeight - 1,
+        image.naturalWidth,
+        1,
+        0,
+        patternY + drawHeight,
+        width,
+        patternY,
+      );
+    }
     context.drawImage(image, patternX, patternY, drawWidth, drawHeight);
+  };
 
   function path(cells: number[]) {
     const shape = new Path2D();

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { LoginForm } from "@/components/LoginForm";
+import { BROWSER_DATA_MODE } from "@/lib/data-mode";
+import { redirect } from "next/navigation";
 
 export const metadata: Metadata = {
   title: "管理員登入 | Christmas Mystery Gift",
@@ -8,6 +10,7 @@ export const metadata: Metadata = {
 };
 
 export default function LoginPage() {
+  if (BROWSER_DATA_MODE) redirect("/admin");
   return (
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="login-title">

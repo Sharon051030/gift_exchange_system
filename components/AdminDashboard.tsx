@@ -11,16 +11,26 @@ import type { GiftPool } from "@/lib/draw-engine";
 import { participantPhotoUrl } from "@/lib/participant-photo";
 import { PauseIcon, PlayIcon } from "./Icons";
 import { ParticipantForm } from "./ParticipantForm";
+import { GiftLayoutEditor } from "./GiftLayoutEditor";
+import { BROWSER_DATA_MODE } from "@/lib/data-mode";
+import { activityFetch, downloadLocalFile } from "@/lib/activity-client";
+import { editLocalParticipant, logoutLocalHost } from "@/lib/browser-storage";
+import { BrowserBulkImport } from "./BrowserBulkImport";
+import { LocalBackupPanel } from "./LocalBackupPanel";
 
 type ModuleId =
-  "overview" | "participants" | "gifts" | "control" | "exceptions" | "records";
+  | "overview"
+  | "participants"
+  | "gifts"
+  | "layout"
+  | "control"
+  | "exceptions"
+  | "records";
 
 type ParticipantRow = Participant & {
   attendance: string;
-  goodDrawStatus: string;
-  badDrawStatus: string;
-  goodGiftStatus: string;
-  badGiftStatus: string;
+  drawStatus: string;
+  giftStatus: string;
 };
 
 type GiftRow = {
@@ -42,10 +52,15 @@ type PoolSummary = {
   openedCount: number;
   remaining: number;
   complete: boolean;
-  currentDrawer: Participant;
+  currentDrawer: Participant | null;
+  starterDrawn: boolean;
   opened: DrawResult[];
   completedDrawerIds: string[];
-  startParticipantId: string;
+  startParticipantId: string | null;
+  version: string;
+  reservedSlot: number | null;
+  canRedraw: boolean;
+  redrawPending: boolean;
 };
 
 type AdminData = {
@@ -58,7 +73,7 @@ type AdminData = {
   };
   paused: boolean;
   pools: Record<GiftPool, PoolSummary>;
-  participants: ParticipantRow[];
+  participants: Record<GiftPool, ParticipantRow[]>;
   gifts: GiftRow[];
   auditLogs: Array<{
     id: string;
@@ -84,6 +99,7 @@ const modules: Array<{ id: ModuleId; label: string; description: string }> = [
   { id: "overview", label: "活動總覽", description: "健康與進度" },
   { id: "participants", label: "參加者", description: "名單與資格" },
   { id: "gifts", label: "禮物管理", description: "庫存與分配" },
+  { id: "layout", label: "禮物排版", description: "手動配置舞台" },
   { id: "control", label: "抽獎控制", description: "接棒與舞台" },
   { id: "exceptions", label: "例外中心", description: "缺額與修正" },
   { id: "records", label: "紀錄匯出", description: "稽核與 CSV" },
@@ -99,7 +115,13 @@ const timeFormatter = new Intl.DateTimeFormat("zh-TW", {
   hour12: false,
 });
 
-export function AdminDashboard({ principal }: { principal: Principal }) {
+export function AdminDashboard({
+  principal,
+  onLocalLogout,
+}: {
+  principal: Principal;
+  onLocalLogout?: () => void;
+}) {
   const router = useRouter();
   const [data, setData] = useState<AdminData | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>("overview");
@@ -109,14 +131,16 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
   const [notice, setNotice] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [redrawBusy, setRedrawBusy] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetError, setResetError] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const resetTriggerRef = useRef<HTMLButtonElement>(null);
 
   async function requestOverview(signal?: AbortSignal) {
-    const response = await fetch("/api/admin/overview", {
+    const response = await activityFetch("/api/admin/overview", {
       cache: "no-store",
       signal,
     });
@@ -128,7 +152,7 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/admin/overview", {
+    void activityFetch("/api/admin/overview", {
       cache: "no-store",
       signal: controller.signal,
     })
@@ -157,13 +181,55 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
 
   const filteredParticipants = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase("zh-TW");
-    if (!normalized || !data) return data?.participants ?? [];
-    return data.participants.filter((participant) =>
+    const participants = data?.participants[pool] ?? [];
+    if (!normalized) return participants;
+    return participants.filter((participant) =>
       `${participant.name} ${participant.id}`
         .toLocaleLowerCase("zh-TW")
         .includes(normalized),
     );
-  }, [data, query]);
+  }, [data, query, pool]);
+
+  // Keep the selected pool's most recent completed result available while the
+  // host has the control panel open in a separate tab from the draw stage.
+  useEffect(() => {
+    if (
+      activeModule !== "control" ||
+      redrawBusy ||
+      pauseBusy ||
+      resetOpen ||
+      refreshing
+    )
+      return;
+    const controller = new AbortController();
+    let checking = false;
+    async function check() {
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await activityFetch("/api/admin/overview", {
+          cache: "no-store",
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(8000),
+          ]),
+        });
+        if (!response.ok) return;
+        const payload = (await response.json()) as AdminData;
+        if (!controller.signal.aborted) setData(payload);
+      } catch {
+        /* Keep the previous valid controls during a momentary connection loss. */
+      } finally {
+        checking = false;
+      }
+    }
+    void check();
+    const timer = window.setInterval(check, 4000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [activeModule, redrawBusy, pauseBusy, resetOpen, refreshing]);
 
   async function refresh() {
     if (refreshing) return;
@@ -188,7 +254,7 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
     setPauseBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/event/pause", {
+      const response = await activityFetch("/api/event/pause", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -224,7 +290,7 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
     setResetBusy(true);
     setResetError("");
     try {
-      const response = await fetch("/api/admin/reset", {
+      const response = await activityFetch("/api/admin/reset", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirmation }),
@@ -255,6 +321,108 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
   function clearSearch() {
     setQuery("");
     searchRef.current?.focus();
+  }
+
+  async function redrawLatest() {
+    if (!data || redrawBusy || pauseBusy) return;
+    const summary = data.pools[pool];
+    const last = summary.opened.at(-1);
+    if (!last || !summary.canRedraw) return;
+    const label = pool === "good" ? "好禮物" : "壞禮物";
+    const pending =
+      summary.reservedSlot !== null
+        ? `\n同時取消正在拆封的第 ${summary.reservedSlot} 格。`
+        : "";
+    if (
+      !window.confirm(
+        `確定重抽${label}上一筆？\n收禮人：${last.drawer.name}\n原抽中：${last.provider.name}\n第 ${last.slotNumber} 格將重新包裝並保留另一位合法人選。${pending}`,
+      )
+    )
+      return;
+    setRedrawBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await activityFetch("/api/admin/redraw", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pool,
+          drawId: last.id,
+          expectedVersion: summary.version,
+          expectedReservedSlot: summary.reservedSlot,
+        }),
+        signal: AbortSignal.timeout(14000),
+      });
+      const payload = (await response.json()) as {
+        slotNumber?: number;
+        recipientName?: string;
+        message?: string;
+      };
+      if (!response.ok || !payload.slotNumber || !payload.recipientName)
+        throw new Error(payload.message ?? "重抽暫時無法完成。");
+      setNotice(
+        `${label}已恢復 ${payload.recipientName} 收禮，請回到舞台重新拆開第 ${payload.slotNumber} 格。`,
+      );
+      await requestOverview();
+    } catch (failure) {
+      await requestOverview().catch(() => {});
+      setError(
+        failure instanceof Error && failure.name !== "TimeoutError"
+          ? failure.message
+          : "重抽結果暫時無法確認，請更新資料。",
+      );
+    } finally {
+      setRedrawBusy(false);
+    }
+  }
+
+  async function removeParticipant(participant: ParticipantRow) {
+    const memberPool = pool;
+    const label = memberPool === "good" ? "好禮物" : "壞禮物";
+    if (
+      deletingId ||
+      !window.confirm(`確定將 ${participant.name} 移出${label}獎池？`)
+    )
+      return;
+    setDeletingId(participant.id);
+    setError("");
+    setNotice("");
+    try {
+      const response = await activityFetch(
+        `/api/admin/participants?id=${encodeURIComponent(participant.id)}&pool=${memberPool}`,
+        {
+          method: "DELETE",
+        },
+      );
+      const payload = (await response.json()) as {
+        name?: string;
+        message?: string;
+      };
+      if (!response.ok) throw new Error(payload.message ?? "無法刪除參加者。");
+      setNotice(`已將 ${participant.name} 移出${label}獎池。`);
+      await requestOverview();
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "無法刪除參加者。",
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function editParticipant(participant: ParticipantRow) {
+    const name = window.prompt("修改此獎池參加者姓名", participant.name);
+    if (name === null) return;
+    try {
+      await editLocalParticipant(pool, participant.id, name);
+      await requestOverview();
+      setNotice("已更新參加者姓名。");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "無法修改參加者。");
+    }
   }
 
   if (!data) {
@@ -308,12 +476,17 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
             <button
               type="button"
               className="admin-signout"
-              onClick={() =>
+              onClick={() => {
+                if (BROWSER_DATA_MODE) {
+                  logoutLocalHost();
+                  onLocalLogout?.();
+                  return;
+                }
                 void authClient.signOut().then(() => {
                   router.replace("/login");
                   router.refresh();
-                })
-              }
+                });
+              }}
             >
               登出 {principal.name}
             </button>
@@ -322,7 +495,11 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
 
         <div className="admin-demo-banner" role="status">
           <strong>{principal.role === "admin" ? "管理員" : "主持人"}</strong>
-          <span>已啟用伺服器端角色權限、資料庫交易與集中式操作限流。</span>
+          <span>
+            {BROWSER_DATA_MODE
+              ? "本機主持人模式 · 名單、照片和抽獎資料僅存在這個瀏覽器。"
+              : "已啟用伺服器端角色權限、資料庫交易與集中式操作限流。"}
+          </span>
         </div>
 
         {error ? (
@@ -373,14 +550,24 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
             {activeModule === "participants" ? (
               <ParticipantsPanel
                 rows={filteredParticipants}
-                total={data.participants.length}
+                total={data.participants[pool].length}
+                pool={pool}
+                onPoolChange={(next) => {
+                  setPool(next);
+                  setQuery("");
+                }}
                 query={query}
                 searchRef={searchRef}
                 onQueryChange={setQuery}
                 onClear={clearSearch}
-                onAdded={(name) => {
+                deletingId={deletingId}
+                onDelete={removeParticipant}
+                onEdit={editParticipant}
+                onAdded={(name, nextRound) => {
                   setQuery("");
-                  setNotice(`已新增 ${name}。`);
+                  setNotice(
+                    `已將 ${name} 加入${pool === "good" ? "好禮物" : "壞禮物"}獎池${nextRound ? "，於下一輪納入" : ""}。`,
+                  );
                   void requestOverview().catch(() =>
                     setError("已儲存參加者，請更新資料以重新載入名單。"),
                   );
@@ -390,6 +577,7 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
             {activeModule === "gifts" ? (
               <GiftsPanel data={data} pool={pool} onPoolChange={setPool} />
             ) : null}
+            {activeModule === "layout" ? <GiftLayoutEditor /> : null}
             {activeModule === "control" ? (
               <ControlPanel
                 data={data}
@@ -397,6 +585,8 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
                 onPoolChange={setPool}
                 pauseBusy={pauseBusy}
                 onTogglePause={togglePause}
+                redrawBusy={redrawBusy}
+                onRedraw={redrawLatest}
                 canReset={principal.role === "admin"}
                 resetTriggerRef={resetTriggerRef}
                 onOpenReset={() => {
@@ -414,6 +604,11 @@ export function AdminDashboard({ principal }: { principal: Principal }) {
                 pool={pool}
                 onPoolChange={setPool}
                 canExport={principal.role === "admin"}
+                onImported={() => {
+                  void requestOverview().catch(() =>
+                    setError("資料已還原，請更新資料。"),
+                  );
+                }}
               />
             ) : null}
           </section>
@@ -538,7 +733,7 @@ function OverviewPanel({
         <div className="block-heading">
           <div>
             <h2>雙獎池進度</h2>
-            <p>兩條接棒循環彼此獨立，結果只在第三次戳破成功後增加。</p>
+            <p>兩條接棒循環彼此獨立，禮物拆封確認後增加一筆結果。</p>
           </div>
           <button
             type="button"
@@ -560,10 +755,16 @@ function OverviewPanel({
                   <div>
                     <h3>{pool === "good" ? "好禮物獎池" : "壞禮物獎池"}</h3>
                     <span>
-                      目前接棒：<strong>{summary.currentDrawer.name}</strong>
+                      目前接棒：
+                      <strong>
+                        {summary.currentDrawer?.name ?? "等待抽起始人"}
+                      </strong>
                     </span>
                   </div>
-                  <progress value={summary.openedCount} max={summary.total}>
+                  <progress
+                    value={summary.openedCount}
+                    max={Math.max(1, summary.total)}
+                  >
                     {summary.openedCount} / {summary.total}
                   </progress>
                 </div>
@@ -589,13 +790,21 @@ function OverviewPanel({
             }
           />
         </div>
+        {data.health.blockingIssues.length > 0 && (
+          <ul className="admin-alert-error" role="alert">
+            {data.health.blockingIssues.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        )}
         <ul className="readiness-list">
           <li>
             <span aria-hidden="true">✓</span>
             <div>
               <strong>名單與資格一致</strong>
               <p>
-                {data.participants.length} 位參加者在兩個獎池各有一次抽獎資格。
+                好禮物 {data.participants.good.length} 人、壞禮物{" "}
+                {data.participants.bad.length} 人，分別依各自名單抽獎。
               </p>
             </div>
           </li>
@@ -604,7 +813,8 @@ function OverviewPanel({
             <div>
               <strong>禮物庫存一致</strong>
               <p>
-                好禮物與壞禮物各 {data.participants.length} 份，皆標示已到場。
+                好禮物 {data.participants.good.length} 份、壞禮物{" "}
+                {data.participants.bad.length} 份。
               </p>
             </div>
           </li>
@@ -624,51 +834,68 @@ function OverviewPanel({
 function ParticipantsPanel({
   rows,
   total,
+  pool,
+  onPoolChange,
   query,
   searchRef,
   onQueryChange,
   onClear,
   onAdded,
+  deletingId,
+  onDelete,
+  onEdit,
 }: {
   rows: ParticipantRow[];
   total: number;
+  pool: GiftPool;
+  onPoolChange: (pool: GiftPool) => void;
   query: string;
   searchRef: React.RefObject<HTMLInputElement | null>;
   onQueryChange: (value: string) => void;
   onClear: () => void;
-  onAdded: (name: string) => void;
+  onAdded: (name: string, nextRound: boolean) => void;
+  deletingId: string | null;
+  onDelete: (participant: ParticipantRow) => Promise<void>;
+  onEdit: (participant: ParticipantRow) => Promise<void>;
 }) {
   return (
     <>
       <SectionHeader
         title="參加者管理"
-        description="參加者名單與照片"
-        action={
-          <div className="admin-search">
-            <label htmlFor="participant-search">搜尋姓名或編號</label>
-            <div>
-              <input
-                ref={searchRef}
-                id="participant-search"
-                type="search"
-                value={query}
-                onChange={(event) => onQueryChange(event.target.value)}
-                placeholder="例如：林安安"
-              />
-              {query ? (
-                <button
-                  type="button"
-                  aria-label="清除參加者搜尋"
-                  onClick={onClear}
-                >
-                  ×
-                </button>
-              ) : null}
-            </div>
-          </div>
-        }
+        description="兩個獎池各自管理參加者名單與照片。每個獎池至少兩人即可開始抽獎。"
+        action={<PoolToggle pool={pool} onChange={onPoolChange} />}
       />
-      <ParticipantForm onAdded={onAdded} />
+      <div className="participant-pool-toolbar">
+        <strong>
+          {pool === "good" ? "好禮物" : "壞禮物"}獎池 · {total} 位參加者
+        </strong>
+        <div className="admin-search">
+          <label htmlFor="participant-search">搜尋姓名或編號</label>
+          <div>
+            <input
+              ref={searchRef}
+              id="participant-search"
+              type="search"
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+              placeholder="例如：林安安"
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="清除參加者搜尋"
+                onClick={onClear}
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+      <ParticipantForm key={pool} pool={pool} onAdded={onAdded} />
+      {BROWSER_DATA_MODE && (
+        <BrowserBulkImport key={`bulk-${pool}`} pool={pool} onAdded={onAdded} />
+      )}
       <div className="table-summary" role="status">
         顯示 {rows.length} / {total} 位參加者
       </div>
@@ -678,10 +905,9 @@ function ParticipantsPanel({
             <tr>
               <th scope="col">參加者</th>
               <th scope="col">到場</th>
-              <th scope="col">好禮物資格</th>
-              <th scope="col">壞禮物資格</th>
-              <th scope="col">好禮物</th>
-              <th scope="col">壞禮物</th>
+              <th scope="col">抽獎資格</th>
+              <th scope="col">禮物狀態</th>
+              <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -715,16 +941,30 @@ function ParticipantsPanel({
                     <StatusTag value={participant.attendance} />
                   </td>
                   <td>
-                    <StatusTag value={participant.goodDrawStatus} />
+                    <StatusTag value={participant.drawStatus} />
                   </td>
                   <td>
-                    <StatusTag value={participant.badDrawStatus} />
+                    <StatusTag value={participant.giftStatus} />
                   </td>
                   <td>
-                    <StatusTag value={participant.goodGiftStatus} />
-                  </td>
-                  <td>
-                    <StatusTag value={participant.badGiftStatus} />
+                    {BROWSER_DATA_MODE && (
+                      <button
+                        type="button"
+                        className="text-action"
+                        onClick={() => void onEdit(participant)}
+                      >
+                        編輯姓名
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="text-action"
+                      disabled={deletingId !== null}
+                      aria-label={`刪除 ${participant.name}`}
+                      onClick={() => void onDelete(participant)}
+                    >
+                      {deletingId === participant.id ? "刪除中…" : "刪除"}
+                    </button>
                   </td>
                 </tr>
               );
@@ -733,11 +973,19 @@ function ParticipantsPanel({
         </table>
         {rows.length === 0 ? (
           <div className="admin-empty">
-            <strong>找不到符合的參加者</strong>
-            <span>清除搜尋文字，查看完整名單。</span>
-            <button type="button" onClick={onClear}>
-              清除搜尋
-            </button>
+            <strong>
+              {total === 0 ? "此獎池尚未新增參加者" : "找不到符合的參加者"}
+            </strong>
+            <span>
+              {total === 0
+                ? "使用上方表單加入姓名與照片。"
+                : "清除搜尋文字，查看完整名單。"}
+            </span>
+            {query && (
+              <button type="button" onClick={onClear}>
+                清除搜尋
+              </button>
+            )}
           </div>
         ) : null}
       </div>
@@ -820,6 +1068,8 @@ function ControlPanel({
   onPoolChange,
   pauseBusy,
   onTogglePause,
+  redrawBusy,
+  onRedraw,
   canReset,
   resetTriggerRef,
   onOpenReset,
@@ -829,6 +1079,8 @@ function ControlPanel({
   onPoolChange: (pool: GiftPool) => void;
   pauseBusy: boolean;
   onTogglePause: () => Promise<void>;
+  redrawBusy: boolean;
+  onRedraw: () => Promise<void>;
   canReset: boolean;
   resetTriggerRef: React.RefObject<HTMLButtonElement | null>;
   onOpenReset: () => void;
@@ -845,7 +1097,7 @@ function ControlPanel({
       <section className="control-stage-strip">
         <div>
           <span>目前接棒者</span>
-          <strong>{summary.currentDrawer.name}</strong>
+          <strong>{summary.currentDrawer?.name ?? "等待抽起始人"}</strong>
           <small>{pool === "good" ? "好禮物獎池" : "壞禮物獎池"}</small>
         </div>
         <div className="control-progress">
@@ -853,7 +1105,10 @@ function ControlPanel({
           <strong>
             {summary.openedCount} / {summary.total}
           </strong>
-          <progress value={summary.openedCount} max={summary.total}>
+          <progress
+            value={summary.openedCount}
+            max={Math.max(1, summary.total)}
+          >
             {summary.openedCount} / {summary.total}
           </progress>
         </div>
@@ -874,7 +1129,10 @@ function ControlPanel({
             <h2>最近接棒</h2>
             <p>重播只讀取既有結果，不會再次抽獎。</p>
           </div>
-          <Link className="text-action" href="/draw">
+          <Link
+            className="text-action"
+            href={pool === "good" ? "/draw" : "/draw?pool=bad"}
+          >
             開啟舞台畫面
           </Link>
         </div>
@@ -893,9 +1151,36 @@ function ControlPanel({
         ) : (
           <div className="admin-empty compact">
             <strong>尚未開始抽獎</strong>
-            <span>第一位接棒者是 {summary.currentDrawer.name}。</span>
+            <span>
+              {summary.currentDrawer
+                ? `第一位接棒者是 ${summary.currentDrawer.name}。`
+                : "請在抽獎舞台抽出起始收禮人。"}
+            </span>
           </div>
         )}
+      </section>
+      <section className="redraw-zone" aria-label="重抽上一筆">
+        <div>
+          <h2>重抽上一筆</h2>
+          <p>
+            {summary.redrawPending
+              ? `第 ${summary.reservedSlot} 格正在重抽，請回舞台完成拆封。`
+              : summary.opened.length === 0
+                ? "本獎池還沒有已完成的抽獎。"
+                : summary.canRedraw
+                  ? `將第 ${summary.opened.at(-1)!.slotNumber} 格恢復包裝，由原收禮人重新拆封另一位合法提供者的照片。`
+                  : "上一筆已無其他合法人選，須維持接棒循環。"}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="redraw-button"
+          disabled={!summary.canRedraw || redrawBusy || pauseBusy}
+          aria-busy={redrawBusy}
+          onClick={() => void onRedraw()}
+        >
+          {redrawBusy ? "重抽處理中…" : "重抽上一筆"}
+        </button>
       </section>
       {canReset ? (
         <section className="reset-zone" aria-labelledby="reset-zone-title">
@@ -903,7 +1188,7 @@ function ControlPanel({
             <p className="reset-zone-kicker">Danger zone</p>
             <h2 id="reset-zone-title">重置整場活動</h2>
             <p>
-              清除好禮物與壞禮物本輪結果、把接棒者復原至起點並解除暫停。參加者名單與歷史稽核紀錄會保留。
+              清除好禮物與壞禮物本輪結果、重新等待抽出起始收禮人並解除暫停。參加者名單與歷史稽核紀錄會保留。
             </p>
           </div>
           <button
@@ -919,7 +1204,7 @@ function ControlPanel({
       <div className="control-note" role="note">
         <strong>管理限制</strong>
         <span>
-          單一格重抽與中段作廢仍未開放，避免破壞既有接棒鏈。需要重新開始時，管理員可使用完整活動重置。
+          可重抽本獎池最近一次已確認的結果。較早的接棒紀錄依序保留，重抽後請先完成原格拆封。
         </span>
       </div>
     </>
@@ -1002,7 +1287,7 @@ function ResetActivityDialog({
         <p className="reset-zone-kicker">不可復原本輪結果</p>
         <h2 id="reset-dialog-title">確認重置活動</h2>
         <p id="reset-dialog-description">
-          本輪所有抽獎結果將清除，兩個獎池會回到第一位接棒者。參加者名單及歷史稽核紀錄不受影響。
+          本輪所有抽獎結果將清除，兩個獎池需要重新抽出起始收禮人。參加者名單及歷史稽核紀錄會保留。
         </p>
         <form
           noValidate
@@ -1078,14 +1363,27 @@ function ExceptionsPanel({ data }: { data: AdminData }) {
           ✓
         </span>
         <div>
-          <h2>目前沒有阻擋項目</h2>
+          <h2>
+            {data.health.blockingIssues.length
+              ? "請先處理獎池資格"
+              : "目前沒有阻擋項目"}
+          </h2>
           <p>
             缺席 {data.health.absentParticipants} 人、欠繳{" "}
             {data.health.missingGifts} 份、待處理修正{" "}
             {data.health.pendingCorrections} 筆。
           </p>
+          {data.health.blockingIssues.length > 0 && (
+            <ul>
+              {data.health.blockingIssues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          )}
         </div>
-        <StatusTag value="可繼續" />
+        <StatusTag
+          value={data.health.blockingIssues.length > 0 ? "需要處理" : "可繼續"}
+        />
       </section>
       <section className="admin-section-block">
         <div className="block-heading">
@@ -1115,11 +1413,13 @@ function RecordsPanel({
   pool,
   onPoolChange,
   canExport,
+  onImported,
 }: {
   data: AdminData;
   pool: GiftPool;
   onPoolChange: (pool: GiftPool) => void;
   canExport: boolean;
+  onImported: () => void;
 }) {
   return (
     <>
@@ -1133,7 +1433,44 @@ function RecordsPanel({
           <strong>{pool === "good" ? "好禮物" : "壞禮物"}庫存與分配</strong>
           <span>UTF-8 CSV，包含提供者、格子與抽獎者。</span>
         </div>
-        {canExport ? (
+        {canExport && BROWSER_DATA_MODE ? (
+          <button
+            type="button"
+            className="text-action"
+            onClick={() => {
+              const cell = (value: unknown) => {
+                const text = String(value ?? "");
+                return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
+              };
+              const rows = data.gifts
+                .filter((g) => g.pool === pool)
+                .map((g) =>
+                  [
+                    g.inventoryNumber,
+                    g.provider.name,
+                    pool === "good" ? "好禮物" : "壞禮物",
+                    g.inventoryStatus,
+                    g.assignmentStatus,
+                    g.slotNumber,
+                    g.drawerName,
+                  ]
+                    .map(cell)
+                    .join(","),
+                );
+              downloadLocalFile(
+                `christmas-${pool}-gifts.csv`,
+                new Blob(
+                  [
+                    `\uFEFF${["禮物編號,提供者,獎池,庫存狀態,分配狀態,格子,抽獎者", ...rows].join("\r\n")}`,
+                  ],
+                  { type: "text/csv;charset=utf-8" },
+                ),
+              );
+            }}
+          >
+            匯出 CSV
+          </button>
+        ) : canExport ? (
           <a href={`/api/admin/export?pool=${pool}`} download>
             匯出 CSV
           </a>
@@ -1143,6 +1480,7 @@ function RecordsPanel({
           </span>
         )}
       </div>
+      {BROWSER_DATA_MODE && <LocalBackupPanel onImported={onImported} />}
       <div className="admin-table-wrap audit-table">
         <table>
           <thead>

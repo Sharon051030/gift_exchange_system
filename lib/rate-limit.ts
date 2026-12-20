@@ -4,11 +4,15 @@ import { Redis } from "@upstash/redis";
 type LimitScope =
   | "draw"
   | "reserve"
+  | "starter"
+  | "redraw"
   | "pause"
   | "reset"
   | "admin-read"
   | "export"
-  | "participant-add";
+  | "participant-add"
+  | "layout-save"
+  | "participant-delete";
 
 const globalLimits = globalThis as typeof globalThis & {
   giftExchangeLimits?: Record<LimitScope, Ratelimit>;
@@ -30,6 +34,16 @@ function createLimits() {
       limiter: Ratelimit.slidingWindow(30, "1 m"),
       prefix: "gift-exchange:reserve",
     }),
+    starter: new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(12, "1 m"),
+      prefix: "gift-exchange:starter",
+    }),
+    redraw: new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(12, "1 m"),
+      prefix: "gift-exchange:redraw",
+    }),
     pause: new Ratelimit({
       redis,
       limiter: Ratelimit.slidingWindow(10, "1 m"),
@@ -49,6 +63,16 @@ function createLimits() {
       redis,
       limiter: Ratelimit.slidingWindow(30, "1 m"),
       prefix: "gift-exchange:participant-add",
+    }),
+    "participant-delete": new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(30, "1 m"),
+      prefix: "gift-exchange:participant-delete",
+    }),
+    "layout-save": new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(30, "1 m"),
+      prefix: "gift-exchange:layout-save",
     }),
     export: new Ratelimit({
       redis,

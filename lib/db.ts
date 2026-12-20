@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from "pg";
+import { BROWSER_DATA_MODE } from "./data-mode";
 
 const globalDatabase = globalThis as typeof globalThis & {
   giftExchangePool?: Pool;
@@ -7,7 +8,9 @@ const globalDatabase = globalThis as typeof globalThis & {
 export const db =
   globalDatabase.giftExchangePool ??
   new Pool({
-    connectionString: process.env.DATABASE_URL,
+    connectionString: BROWSER_DATA_MODE
+      ? "postgresql://127.0.0.1:1/disabled"
+      : process.env.DATABASE_URL,
     max: Number(process.env.DATABASE_POOL_MAX ?? 5),
     idleTimeoutMillis: 20_000,
     connectionTimeoutMillis: 8_000,
@@ -25,6 +28,8 @@ export function hasDatabaseConfiguration() {
 export async function withTransaction<T>(
   operation: (client: PoolClient) => Promise<T>,
 ) {
+  if (BROWSER_DATA_MODE)
+    throw new Error("Server database is disabled in browser mode");
   const client = await db.connect();
   try {
     await client.query("BEGIN");

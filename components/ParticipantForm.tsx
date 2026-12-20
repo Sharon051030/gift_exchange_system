@@ -1,11 +1,15 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import type { GiftPool } from "@/lib/draw-engine";
+import { activityFetch } from "@/lib/activity-client";
 
 export function ParticipantForm({
+  pool,
   onAdded,
 }: {
-  onAdded: (name: string) => void;
+  pool: GiftPool;
+  onAdded: (name: string, nextRound: boolean) => void;
 }) {
   const requestId = useRef<string | null>(null);
   const submitting = useRef(false);
@@ -20,15 +24,17 @@ export function ParticipantForm({
     submitting.current = true;
     requestId.current ??= crypto.randomUUID();
     fields.set("requestId", requestId.current);
+    fields.set("pool", pool);
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/admin/participants", {
+      const response = await activityFetch("/api/admin/participants", {
         method: "POST",
         body: fields,
       });
       const result = (await response.json().catch(() => null)) as {
         name?: string;
+        nextRound?: boolean;
         message?: string;
       } | null;
       if (!response.ok || !result?.name) {
@@ -36,7 +42,7 @@ export function ParticipantForm({
       }
       form.reset();
       requestId.current = null;
-      onAdded(result.name);
+      onAdded(result.name, result.nextRound === true);
     } catch (failure) {
       setError(
         failure instanceof Error
@@ -54,8 +60,12 @@ export function ParticipantForm({
       className="participant-registration"
       aria-labelledby="participant-registration-title"
     >
-      <h2 id="participant-registration-title">新增參加者</h2>
-      <p>每位參加者需上傳一張照片。已結束的獎池會在下一輪納入新成員。</p>
+      <h2 id="participant-registration-title">
+        新增{pool === "good" ? "好禮物" : "壞禮物"}參加者
+      </h2>
+      <p>
+        姓名與照片加入目前獎池。若已進入最後一輪拆封或抽獎完成，新成員將於下一輪納入。
+      </p>
       <form
         onSubmit={submit}
         onChange={() => {

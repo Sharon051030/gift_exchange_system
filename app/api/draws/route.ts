@@ -13,6 +13,7 @@ import { isCompletedTear } from "@/lib/paper-tear";
 const errorMap: Record<string, { status: number; message: string }> = {
   EVENT_PAUSED: { status: 409, message: "活動目前暫停，恢復後再繼續。" },
   CHAIN_COMPLETE: { status: 409, message: "這個獎池已完成接棒循環。" },
+  STARTER_NOT_DRAWN: { status: 409, message: "請先抽出起始收禮人。" },
   INVALID_SLOT: { status: 400, message: "格子編號不正確。" },
   SLOT_ALREADY_OPENED: { status: 409, message: "這一格已經揭曉，請選其他格。" },
   IDEMPOTENCY_KEY_REUSED: { status: 409, message: "請求代碼與原操作不一致。" },

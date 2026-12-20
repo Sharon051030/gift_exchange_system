@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getPrincipal } from "@/lib/authorization";
+import { BROWSER_DATA_MODE } from "@/lib/data-mode";
+import { BrowserHostGate } from "@/components/BrowserHostGate";
 
 export const metadata: Metadata = {
   title: "主持控制台 | Christmas Mystery Gift",
@@ -10,6 +11,8 @@ export const metadata: Metadata = {
 };
 
 export default async function AdminPage() {
+  if (BROWSER_DATA_MODE) return <BrowserHostGate />;
+  const { getPrincipal } = await import("@/lib/authorization");
   const principal = await getPrincipal(await headers());
   if (!principal) redirect("/login?next=/admin");
   if (principal.role !== "admin" && principal.role !== "host")

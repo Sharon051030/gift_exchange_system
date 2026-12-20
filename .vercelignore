@@ -1,0 +1,15 @@
+.git/
+.next/
+.next-browser/
+node_modules/
+.env
+.env.*
+.vercel/
+private-backups/
+christmas-gift-backup-*.json
+activity-*.json
+*.sql.dump
+*.pgdump
+admin-dashboard-proof.png
+coverage/
+*.log

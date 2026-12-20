@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:browser": "node scripts/build-browser.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -15,6 +16,7 @@
     "auth:migrate": "dotenv -e .env.local -- auth migrate --config lib/auth.ts --yes",
     "db:migrate": "dotenv -e .env.local -- tsx scripts/migrate.ts",
     "db:seed": "dotenv -e .env.local -- tsx scripts/seed.ts",
+    "db:export-browser": "dotenv -e .env.local -- tsx scripts/export-browser-backup.ts",
     "db:bootstrap-admin": "dotenv -e .env.local -- tsx scripts/bootstrap-admin.ts",
     "db:setup": "npm run auth:migrate && npm run db:migrate && npm run db:seed"
   },

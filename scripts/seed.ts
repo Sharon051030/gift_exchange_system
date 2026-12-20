@@ -39,16 +39,19 @@ try {
     added += inserted.rowCount ?? 0;
   }
   await client.query(
-    `INSERT INTO pool_states(event_id,pool,start_participant_id,current_participant_id)
-     VALUES($1,'good',$2,$2),($1,'bad',$3,$3)
+    `INSERT INTO pool_states(event_id,pool)
+     VALUES($1,'good'),($1,'bad')
      ON CONFLICT (event_id,pool) DO NOTHING`,
-    [
-      DEFAULT_EVENT_ID,
-      participants[0]!.id,
-      participants[Math.min(17, count - 1)]!.id,
-    ],
+    [DEFAULT_EVENT_ID],
   );
-  if (added) {
+  const memberships = await client.query(
+    `INSERT INTO pool_participants(event_id,pool,participant_id)
+     SELECT ps.event_id, ps.pool, p.id FROM pool_states ps
+     JOIN participants p ON p.event_id = ps.event_id WHERE ps.event_id = $1 AND p.id = ANY($2::text[])
+     ON CONFLICT DO NOTHING`,
+    [DEFAULT_EVENT_ID, participants.map((participant) => participant.id)],
+  );
+  if (added || memberships.rowCount) {
     await client.query(
       "UPDATE pool_states SET version = version + 1, updated_at = now() WHERE event_id = $1 AND NOT complete",
       [DEFAULT_EVENT_ID],

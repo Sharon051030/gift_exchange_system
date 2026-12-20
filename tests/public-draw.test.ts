@@ -1,20 +1,23 @@
 import { NextRequest } from "next/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "../app/api/draws/route";
+import { POST as startRecipient } from "../app/api/event/starter/route";
 import { paperTriangles } from "../lib/paper-tear";
 
-const { draw, reserve, limit, principal, state } = vi.hoisted(() => ({
+const { draw, reserve, limit, principal, state, starter } = vi.hoisted(() => ({
   draw: vi.fn(),
   reserve: vi.fn(),
   limit: vi.fn(),
   principal: vi.fn(),
   state: vi.fn(),
+  starter: vi.fn(),
 }));
 vi.mock("../lib/auth", () => ({ auth: { api: { getSession: principal } } }));
 vi.mock("../lib/event-repository", () => ({
   executePersistentDraw: draw,
   reserveDraw: reserve,
   getPublicState: state,
+  drawStartingRecipient: starter,
 }));
 vi.mock("../lib/rate-limit", () => ({ enforceRateLimit: limit }));
 
@@ -62,6 +65,40 @@ it("reserves a single slot for visitors without creating a draw", async () => {
   });
   expect(await response.json()).toEqual({
     reservation: { id: reservationId, slotNumber: 1, photoUrl: "/photo.webp" },
+  });
+});
+
+it("allows a public visitor to draw the starter and returns only the selected name and public event state", async () => {
+  starter.mockResolvedValue({ name: "Selected" });
+  state.mockResolvedValue({
+    starterDrawn: true,
+    currentRecipientName: "Selected",
+    version: "18",
+  });
+  const response = await startRecipient(
+    new NextRequest("http://localhost:3000/api/event/starter", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ pool: "bad", expectedVersion: "17" }),
+    }),
+  );
+  expect(response.status).toBe(200);
+  expect(starter).toHaveBeenCalledWith(
+    { pool: "bad", expectedVersion: "17" },
+    { id: "public-guest", name: "公開抽獎訪客" },
+  );
+  expect(limit).toHaveBeenCalledWith("starter", "public-event");
+  expect(draw).not.toHaveBeenCalled();
+  expect(await response.json()).toEqual({
+    startingName: "Selected",
+    state: {
+      starterDrawn: true,
+      currentRecipientName: "Selected",
+      version: "18",
+    },
   });
 });
 it("requires sufficient coverage and confirms using the reservation as the retry key", async () => {

@@ -22,6 +22,7 @@ import type { PaperField, PaperFrame, Scrap } from "./paper-renderer";
 
 type Selection = {
   origin: DOMRect;
+  ratio: number;
   cover: string;
   photo: string | null;
   opened: boolean;
@@ -72,6 +73,7 @@ export function PaperGiftDialog({
   onClose,
   onRetry,
   onComplete,
+  onBeginTear,
   onTear,
 }: {
   selection: Selection;
@@ -84,7 +86,8 @@ export function PaperGiftDialog({
   onClose(): void;
   onRetry(): void;
   onComplete(cells: number[]): void;
-  onTear(): void;
+  onBeginTear(): void;
+  onTear(removedCells: number): void;
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const gift = useRef<HTMLDivElement>(null);
@@ -96,6 +99,7 @@ export function PaperGiftDialog({
   const renderer = useRef<Renderer | null>(null);
   const [rendererReady, setRendererReady] = useState(false);
   const [preparedPhoto, setPreparedPhoto] = useState<string | null>(null);
+  const [photoRatio, setPhotoRatio] = useState<number | null>(null);
   const [entered, setEntered] = useState(false);
   const [closing, setClosing] = useState(false);
   const [coverage, setCoverage] = useState({
@@ -131,7 +135,11 @@ export function PaperGiftDialog({
     const origin = selection.origin;
     const x = origin.left + origin.width / 2 - rect.left - rect.width / 2;
     const y = origin.top + origin.height / 2 - rect.top - rect.height / 2;
-    return `translate(${x}px, ${y}px) scale(${origin.width / rect.width}, ${origin.height / rect.height})`;
+    const scale = Math.min(
+      origin.width / rect.width,
+      origin.height / rect.height,
+    );
+    return `translate(${x}px, ${y}px) scale(${scale})`;
   }
 
   useLayoutEffect(() => {
@@ -288,14 +296,15 @@ export function PaperGiftDialog({
   }
 
   function syncPaper() {
-    if (!dirtyScraps.current.size) return false;
+    if (!dirtyScraps.current.size) return 0;
+    const previousCount = intact.current.length;
     for (const scrap of dirtyScraps.current)
       scrap.edges = paperEdges(scrap.cells);
     dirtyScraps.current.clear();
     intact.current = allCells.filter((id) => !removed.current.has(id));
     edges.current = paperEdges(intact.current);
     setCoverage({ ...totals.current });
-    return true;
+    return previousCount - intact.current.length;
   }
 
   function animate() {
@@ -322,10 +331,10 @@ export function PaperGiftDialog({
         drag.scrap.moved.held = !drag.ended;
       }
       if (drag?.ended) gesture.current = null;
-      const changed = syncPaper();
+      const newCells = syncPaper();
       render(time);
-      if (changed) {
-        onTear();
+      if (newCells > 0) {
+        onTear(newCells);
         if (totals.current.complete && !confirmationSent.current) {
           confirmationSent.current = true;
           onComplete([...removed.current]);
@@ -456,6 +465,7 @@ export function PaperGiftDialog({
         offset: { x: p.x - pose.x, y: p.y - pose.y },
       };
     } else if (canTear && event.target === surface.current) {
+      onBeginTear();
       gesture.current = {
         ...base,
         kind: "tear",
@@ -522,6 +532,7 @@ export function PaperGiftDialog({
 
   function tearWithKeyboard() {
     if (!canTear) return;
+    onBeginTear();
     const now = performance.now();
     while (keyboardIndex.current < keyboardSteps.length) {
       const position = keyboardSteps[keyboardIndex.current++];
@@ -616,10 +627,7 @@ export function PaperGiftDialog({
         ref={gift}
         style={
           {
-            "--paper-ratio": Math.max(
-              0.46,
-              Math.min(2.7, selection.origin.width / selection.origin.height),
-            ),
+            "--paper-ratio": photoRatio ?? selection.ratio,
           } as CSSProperties
         }
       >
@@ -632,7 +640,13 @@ export function PaperGiftDialog({
               unoptimized
               sizes="(max-width:600px) 86vw, 700px"
               loading="eager"
-              onLoad={() => setPreparedPhoto(selection.photo)}
+              onLoad={(event) => {
+                setPreparedPhoto(selection.photo);
+                const image = event.currentTarget;
+                if (image.naturalWidth && image.naturalHeight) {
+                  setPhotoRatio(image.naturalWidth / image.naturalHeight);
+                }
+              }}
               onError={() => setPreparedPhoto(selection.photo)}
             />
           ) : null}
@@ -645,6 +659,7 @@ export function PaperGiftDialog({
                 src={selection.cover}
                 alt=""
                 fill
+                unoptimized
                 loading="eager"
                 sizes="(max-width:600px) 86vw, 700px"
               />

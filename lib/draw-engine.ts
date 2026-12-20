@@ -9,11 +9,10 @@ export type ChainSession = {
 
 export type RandomIndex = (length: number) => number;
 
-export function chooseProviderId(
+export function legalProviderIds(
   participantIds: string[],
   session: ChainSession,
-  randomIndex: RandomIndex,
-): string {
+): string[] {
   if (session.complete) {
     throw new Error("CHAIN_COMPLETE");
   }
@@ -22,7 +21,7 @@ export function chooseProviderId(
   const isFinalDrawer = completed.size === participantIds.length - 1;
 
   if (isFinalDrawer) {
-    return session.startParticipantId;
+    return [session.startParticipantId];
   }
 
   const candidates = participantIds.filter(
@@ -36,7 +35,18 @@ export function chooseProviderId(
     throw new Error("NO_LEGAL_PROVIDER");
   }
 
-  return candidates[randomIndex(candidates.length)]!;
+  return candidates;
+}
+
+export function chooseProviderId(
+  participantIds: string[],
+  session: ChainSession,
+  randomIndex: RandomIndex,
+): string {
+  const candidates = legalProviderIds(participantIds, session);
+  return candidates.length === 1
+    ? candidates[0]!
+    : candidates[randomIndex(candidates.length)]!;
 }
 
 export function advanceChain(

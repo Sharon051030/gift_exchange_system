@@ -6,6 +6,19 @@ const scriptSource =
     : "script-src 'self' 'unsafe-inline'";
 
 const nextConfig: NextConfig = {
+  ...(process.env.BROWSER_TEST_BUILD_DIR
+    ? { distDir: process.env.BROWSER_TEST_BUILD_DIR }
+    : {}),
+  // Public deployments always run the browser-only edition. A configured local
+  // PostgreSQL installation can continue to run its existing server edition.
+  env: {
+    NEXT_PUBLIC_BROWSER_DATA_MODE:
+      process.env.VERCEL ||
+      process.env.DATA_MODE === "browser" ||
+      !process.env.DATABASE_URL
+        ? "true"
+        : "false",
+  },
   allowedDevOrigins: ["127.0.0.1"],
   poweredByHeader: false,
   reactStrictMode: true,
@@ -23,7 +36,7 @@ const nextConfig: NextConfig = {
           },
           {
             key: "Content-Security-Policy",
-            value: `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSource}; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+            value: `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; ${scriptSource}; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
           },
         ],
       },
