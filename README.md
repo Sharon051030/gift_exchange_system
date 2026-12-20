@@ -4,6 +4,8 @@
 
 正式網站（Vercel）：[首頁](https://gift-exchange-system.vercel.app/) · [抽獎頁面](https://gift-exchange-system.vercel.app/draw) · [主持控制台](https://gift-exchange-system.vercel.app/admin)
 
+GitHub 的 `main` 分支已連結 Vercel 正式環境。推送後自動建置部署；請維持正式網址及 IndexedDB 資料庫識別名稱，並在調整資料結構時保留既有活動資料。參加者備份檔不得提交到 GitHub。
+
 公開部署（Vercel）及未設定 PostgreSQL 的本機啟動預設使用瀏覽器 IndexedDB。每位主持人首次開啟 `/admin` 時設定活動名稱、主持人名稱與自己的密碼。好／壞禮物獎池可個別匯入資料夾或多張照片，也可逐筆登記。姓名、照片、排版、接棒結果與稽核紀錄都只儲存在目前瀏覽器；完整備份與還原位於「紀錄匯出」。網站伺服器 API 在瀏覽器版停用，部署不需要提供資料庫或管理員憑證。瀏覽器的主持人密碼是本機操作鎖，無跨裝置的中央帳號服務。
 
 原有本機 PostgreSQL 活動可透過 `npm run db:export-browser` 匯出完整備份至使用者本機的 `GiftExchangeSystem/private-backups` 資料夾，再用瀏覽器版的「匯入活動備份」選擇檔案。匯入會留存原名單、照片、兩池狀態、拆封結果及排版，而主持人密碼由使用者自行設定。備份檔含個資，請保留於個人電腦。
