@@ -2,6 +2,8 @@
 
 ## 公開瀏覽器版
 
+正式網站（Vercel）：[首頁](https://gift-exchange-system.vercel.app/) · [抽獎頁面](https://gift-exchange-system.vercel.app/draw) · [主持控制台](https://gift-exchange-system.vercel.app/admin)
+
 公開部署（Vercel）及未設定 PostgreSQL 的本機啟動預設使用瀏覽器 IndexedDB。每位主持人首次開啟 `/admin` 時設定活動名稱、主持人名稱與自己的密碼。好／壞禮物獎池可個別匯入資料夾或多張照片，也可逐筆登記。姓名、照片、排版、接棒結果與稽核紀錄都只儲存在目前瀏覽器；完整備份與還原位於「紀錄匯出」。網站伺服器 API 在瀏覽器版停用，部署不需要提供資料庫或管理員憑證。瀏覽器的主持人密碼是本機操作鎖，無跨裝置的中央帳號服務。
 
 原有本機 PostgreSQL 活動可透過 `npm run db:export-browser` 匯出完整備份至使用者本機的 `GiftExchangeSystem/private-backups` 資料夾，再用瀏覽器版的「匯入活動備份」選擇檔案。匯入會留存原名單、照片、兩池狀態、拆封結果及排版，而主持人密碼由使用者自行設定。備份檔含個資，請保留於個人電腦。
@@ -44,13 +46,17 @@
 
 網址僅供此電腦存取，需先啟動本機網站伺服器。主持控制台須登入才能操作。
 
-本機資料庫已於 2026-12-19 匯入 14 位正式參加者與照片，測試活動資料已清除。正式名單儲存於 PostgreSQL；既有活動請勿執行會加入模擬名單的 `db:seed` 或 `db:setup`。
+既有本機伺服器版的正式名單儲存於個人電腦的 PostgreSQL；既有活動請勿執行會加入模擬名單的 `db:seed` 或 `db:setup`。
 
 ## 禮物包裝圖片
 
 將自訂圖片轉為 WebP，放至 `public/assets/draw/`，以 `cover-1.webp` 至 `cover-9.webp` 的檔名替換原圖片。抽獎格子與拆封畫面共用這九張包裝圖片，兩個獎池皆依既定順序循環使用。替換後重新載入抽獎頁面即可檢視。
 
-## 執行
+## 執行瀏覽器版
+
+公開網站可直接在瀏覽器使用。若下載原始程式碼並希望在本機執行，安裝 Node.js 並在專案目錄執行 `npm install`、`npm run build:browser`、`npm start`，即可開啟終端機顯示的網址。活動資料由主持人在後台匯入。
+
+## 執行既有伺服器版
 
 1. 複製 `.env.example` 為 `.env.local`，填入 PostgreSQL、Better Auth 與 Upstash Redis 憑證。
 2. 初始化 Better Auth 與活動資料：
@@ -71,7 +77,7 @@
 
 既有部署在切換到新版本前，請對該環境的資料庫執行 `npm run db:migrate`，套用最新遷移。升級會保留已有的名單、排版和配對，不需重跑種子資料。
 
-## 角色權限
+## 既有伺服器版角色權限
 
 | 功能                       | admin | host | viewer／未登入 |
 | -------------------------- | ----- | ---- | -------------- |
@@ -97,4 +103,4 @@
 npm run verify
 ```
 
-目前程式已具備正式持久化與權限骨架，但在公開前仍須接上實際 PostgreSQL／Redis、完成真實環境 E2E 與 CSP nonce 化；詳見 `SECURITY_REVIEW.md`。
+公開部署採本機瀏覽器資料模式。既有伺服器版部署前的安全檢查詳見 `SECURITY_REVIEW.md`。
