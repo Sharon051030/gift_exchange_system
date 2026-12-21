@@ -305,7 +305,7 @@ export function AdminDashboard({
       await requestOverview();
       setResetOpen(false);
       setNotice(
-        `活動已重置，清除本輪 ${payload.clearedDraws} 筆抽獎結果；名單與歷史稽核紀錄已保留。`,
+        `活動已重置，清除本輪 ${payload.clearedDraws} 筆抽獎結果；${BROWSER_DATA_MODE ? "已移除預定刪除的參加者，其餘名單與歷史稽核紀錄已保留。" : "名單與歷史稽核紀錄已保留。"}`,
       );
     } catch (requestError) {
       setResetError(
@@ -382,7 +382,7 @@ export function AdminDashboard({
     const label = memberPool === "good" ? "好禮物" : "壞禮物";
     if (
       deletingId ||
-      !window.confirm(`確定將 ${participant.name} 移出${label}獎池？`)
+      !window.confirm(`確定將 ${participant.name} 移出${label}獎池？${BROWSER_DATA_MODE ? "若已開始拆封，將於下次活動重置時移除。" : ""}`)
     )
       return;
     setDeletingId(participant.id);
@@ -397,10 +397,13 @@ export function AdminDashboard({
       );
       const payload = (await response.json()) as {
         name?: string;
+        pendingReset?: boolean;
         message?: string;
       };
       if (!response.ok) throw new Error(payload.message ?? "無法刪除參加者。");
-      setNotice(`已將 ${participant.name} 移出${label}獎池。`);
+      setNotice(payload.pendingReset
+        ? `已登記移除 ${participant.name}，重置後將自${label}獎池刪除。`
+        : `已將 ${participant.name} 移出${label}獎池。`);
       await requestOverview();
     } catch (requestError) {
       setError(
@@ -959,11 +962,11 @@ function ParticipantsPanel({
                     <button
                       type="button"
                       className="text-action"
-                      disabled={deletingId !== null}
+                      disabled={deletingId !== null || participant.attendance === "重置後移除"}
                       aria-label={`刪除 ${participant.name}`}
                       onClick={() => void onDelete(participant)}
                     >
-                      {deletingId === participant.id ? "刪除中…" : "刪除"}
+                      {participant.attendance === "重置後移除" ? "重置後移除" : deletingId === participant.id ? "刪除中…" : "刪除"}
                     </button>
                   </td>
                 </tr>
@@ -1188,7 +1191,7 @@ function ControlPanel({
             <p className="reset-zone-kicker">Danger zone</p>
             <h2 id="reset-zone-title">重置整場活動</h2>
             <p>
-              清除好禮物與壞禮物本輪結果、重新等待抽出起始收禮人並解除暫停。參加者名單與歷史稽核紀錄會保留。
+              清除好禮物與壞禮物本輪結果、重新等待抽出起始收禮人並解除暫停。{BROWSER_DATA_MODE ? "已登記刪除的人員將移除，其餘名單與歷史稽核紀錄會保留。" : "參加者名單與歷史稽核紀錄會保留。"}
             </p>
           </div>
           <button
@@ -1287,7 +1290,7 @@ function ResetActivityDialog({
         <p className="reset-zone-kicker">不可復原本輪結果</p>
         <h2 id="reset-dialog-title">確認重置活動</h2>
         <p id="reset-dialog-description">
-          本輪所有抽獎結果將清除，兩個獎池需要重新抽出起始收禮人。參加者名單及歷史稽核紀錄會保留。
+          本輪所有抽獎結果將清除，兩個獎池需要重新抽出起始收禮人。{BROWSER_DATA_MODE ? "已登記刪除的人員將移除，其餘名單與歷史稽核紀錄會保留。" : "參加者名單及歷史稽核紀錄會保留。"}
         </p>
         <form
           noValidate

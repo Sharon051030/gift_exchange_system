@@ -31,6 +31,7 @@ export type LocalReservation = {
 };
 export type LocalPool = {
   participants: LocalParticipant[];
+  pendingRemovalIds?: string[];
   startId: string | null;
   currentId: string | null;
   complete: boolean;
@@ -218,7 +219,7 @@ export function localOverview(e: LocalEvent) {
     const p = e.pools[pool];
     return p.participants.map((person) => ({
       ...displayPerson(person),
-      attendance: "已到場",
+      attendance: p.pendingRemovalIds?.includes(person.id) ? "重置後移除" : "已到場",
       drawStatus: p.draws.some((d) => d.drawerId === person.id)
         ? "已完成"
         : p.complete
@@ -476,16 +477,25 @@ export function localDelete(
   actor: string,
 ) {
   const p = e.pools[pool];
-  if (p.draws.length || p.reservation)
-    throw new Error("此獎池已有抽獎或拆封紀錄，暫時無法移除參加者。");
   const person = requiredPerson(p, id);
+  if (p.draws.length || p.reservation) {
+    const pending = (p.pendingRemovalIds ??= []);
+    if (!pending.includes(id)) {
+      pending.push(id);
+      audit(e, actor, "排定移除參加者", poolLabel(pool), person.name);
+    }
+    return { name: person.name, pendingReset: true };
+  }
   p.participants = p.participants.filter((person) => person.id !== id);
+  if (p.pendingRemovalIds) {
+    p.pendingRemovalIds = p.pendingRemovalIds.filter((pendingId) => pendingId !== id);
+  }
   if (p.startId === id || p.currentId === id || p.participants.length < 2) {
     p.startId = p.currentId = null;
   }
   p.version++;
   audit(e, actor, "移除參加者", poolLabel(pool), person.name);
-  return { name: person.name };
+  return { name: person.name, pendingReset: false };
 }
 
 export function localReset(
@@ -502,6 +512,11 @@ export function localReset(
     p.reservation = null;
     p.startId = p.currentId = null;
     p.complete = false;
+    if (p.pendingRemovalIds?.length) {
+      const pending = new Set(p.pendingRemovalIds);
+      p.participants = p.participants.filter((person) => !pending.has(person.id));
+      delete p.pendingRemovalIds;
+    }
     p.version++;
   }
   e.paused = false;
@@ -599,6 +614,11 @@ export function validateBackup(input: unknown): LocalEvent {
         throw new Error("備份包含無效的姓名或照片。");
       ids.add(person.id);
     }
+    if (p.pendingRemovalIds !== undefined &&
+        (!Array.isArray(p.pendingRemovalIds) ||
+          p.pendingRemovalIds.some((id) => !ids.has(id)) ||
+          new Set(p.pendingRemovalIds).size !== p.pendingRemovalIds.length))
+      throw new Error("備份待移除參加者資料無效。");
     if (
       (p.startId === null) !== (p.currentId === null) ||
       (p.startId !== null && (!ids.has(p.startId) || !ids.has(p.currentId!)))
