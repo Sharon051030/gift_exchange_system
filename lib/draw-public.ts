@@ -1,5 +1,5 @@
 import type { GiftPool } from "./draw-engine";
-import type { GiftLayout } from "./gift-layout";
+import type { GiftLayout, GiftMaterial } from "./gift-layout";
 
 export type PublicGift = { slotNumber: number; photoUrl: string | null };
 
@@ -18,6 +18,7 @@ export type PublicDrawState = {
   reservedSlot: number | null;
   opened: PublicGift[];
   manualLayout: GiftLayout | null;
+  materials?: GiftMaterial[];
 };
 
 export type DrawReservation = {

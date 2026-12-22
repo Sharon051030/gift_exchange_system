@@ -31,17 +31,24 @@ it("permanently removes deleted participants when resetting, including after a d
   localAdd(event, "bad", ["A", "B"].map(person), "Host");
   expect(localDelete(event, "good", "D", "Host").pendingReset).toBe(false);
   localStarter(event, "good", localPublicState(event, "good").version, "Host");
-  const reservation = localReserve(event, "good", 1, localPublicState(event, "good").version).reservation;
+  const reservation = localReserve(
+    event,
+    "good",
+    1,
+    localPublicState(event, "good").version,
+  ).reservation;
   localConfirm(event, "good", 1, reservation.id, "Host");
   expect(localDelete(event, "good", "A", "Host").pendingReset).toBe(true);
   expect(event.pools.good.draws).toHaveLength(1);
-  const restored = validateBackup(JSON.parse(JSON.stringify(makeBackup(event))));
+  const restored = validateBackup(
+    JSON.parse(JSON.stringify(makeBackup(event))),
+  );
   localReset(restored, restored.name, "Host");
-  expect(restored.pools.good.participants.map(p => p.id)).toEqual(["B", "C"]);
-  expect(restored.pools.bad.participants.map(p => p.id)).toEqual(["A", "B"]);
+  expect(restored.pools.good.participants.map((p) => p.id)).toEqual(["B", "C"]);
+  expect(restored.pools.bad.participants.map((p) => p.id)).toEqual(["A", "B"]);
   expect(localPublicState(restored, "good").total).toBe(2);
   localReset(restored, restored.name, "Host");
-  expect(restored.pools.good.participants.map(p => p.id)).toEqual(["B", "C"]);
+  expect(restored.pools.good.participants.map((p) => p.id)).toEqual(["B", "C"]);
 });
 
 it("keeps browser-only rosters independent and restores a complete local backup", () => {
@@ -112,4 +119,39 @@ it("blocks backup images that would load data from an external server", () => {
   expect(() => validateBackup(makeBackup(event))).toThrow(
     "備份包含無效的姓名或照片",
   );
+});
+
+it("keeps saved built-in layouts and generates layouts from local custom materials", () => {
+  const event = createLocalEvent();
+  localAdd(event, "good", ["A", "B", "C"].map(person), "Host");
+  const previous = automaticGiftLayout(3);
+  localSetLayout(event, "good", 3, previous, "Host");
+  event.materials = [
+    {
+      id: 10,
+      name: "wide",
+      width: 1200,
+      height: 600,
+      image: "data:image/webp;base64,AA==",
+    },
+    {
+      id: 11,
+      name: "portrait",
+      width: 600,
+      height: 1200,
+      image: "data:image/webp;base64,AA==",
+    },
+  ];
+  expect(localPublicState(event, "good").manualLayout).toEqual(previous);
+  const layout = automaticGiftLayout(3, 620, event.materials);
+  expect(layout.boxes.map((box) => box.cover)).toEqual([10, 11, 10]);
+  expect(layout.boxes[0].width / layout.boxes[0].height).toBeCloseTo(2);
+  expect(layout.boxes[1].width / layout.boxes[1].height).toBeCloseTo(0.5);
+  localSetLayout(event, "good", 3, layout, "Host");
+  expect(validateBackup(JSON.parse(JSON.stringify(makeBackup(event))))).toEqual(
+    event,
+  );
+  expect(() =>
+    validateBackup(makeBackup({ ...event, materials: [] })),
+  ).toThrow();
 });

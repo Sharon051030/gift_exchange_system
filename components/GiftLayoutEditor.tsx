@@ -33,6 +33,9 @@ import {
   type GiftLayoutBox,
 } from "@/lib/gift-layout";
 import { GiftCropOverlay } from "./GiftCropOverlay";
+import { BROWSER_DATA_MODE } from "@/lib/data-mode";
+import { addLocalMaterials, deleteLocalMaterial } from "@/lib/browser-storage";
+import type { GiftMaterial } from "@/lib/gift-layout";
 
 const MATERIAL_NAMES = [
   "綠色緞帶",
@@ -83,6 +86,61 @@ function NumberField({
 
 export function GiftLayoutEditor() {
   const [pool, setPool] = useState<GiftPool>("good");
+  const [materials, setMaterials] = useState<GiftMaterial[]>([]);
+  const [ready, setReady] = useState(!BROWSER_DATA_MODE);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!BROWSER_DATA_MODE) return;
+    const controller = new AbortController();
+    void activityFetch("/api/event/state?pool=good", {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("無法載入素材庫");
+        const state = (await response.json()) as PublicDrawState;
+        if (!controller.signal.aborted) {
+          setMaterials(state.materials ?? []);
+          setReady(true);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setMessage("無法載入素材庫，請重新整理頁面。");
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function upload(files: File[]) {
+    if (!files.length) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await addLocalMaterials(files);
+      setMaterials(result.materials);
+      setMessage(
+        `已新增 ${result.count} 張素材${result.failed.length ? `，無法讀取：${result.failed.join("、")}` : ""}。`,
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "上傳失敗。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(material: GiftMaterial) {
+    if (!window.confirm(`確定刪除包裝素材「${material.name}」？`)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      setMaterials(await deleteLocalMaterial(material.id));
+      setMessage("已刪除素材。");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "刪除失敗。");
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <>
       <header className="admin-section-header">
@@ -106,12 +164,63 @@ export function GiftLayoutEditor() {
           ))}
         </div>
       </header>
-      <div hidden={pool !== "good"}>
-        <PoolLayoutEditor pool="good" />
-      </div>
-      <div hidden={pool !== "bad"}>
-        <PoolLayoutEditor pool="bad" />
-      </div>
+      {BROWSER_DATA_MODE && (
+        <section className="layout-material-library" aria-label="包裝素材管理">
+          <div className="layout-library-heading">
+            <strong>自訂禮物包裝</strong>
+            <span>上傳後可在素材庫使用，並依原始長寬比自動排列。</span>
+          </div>
+          <label className="text-action">
+            上傳包裝圖片{" "}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              disabled={busy || !ready}
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                void upload(files);
+              }}
+            />
+          </label>
+          <div className="layout-material-row">
+            {materials.map((material) => (
+              <div key={material.id} className="layout-material">
+                <span className="layout-material-thumb">
+                  <Image
+                    src={material.image}
+                    alt=""
+                    fill
+                    unoptimized
+                    style={{ objectFit: "contain" }}
+                  />
+                </span>
+                <span>{material.name}</span>
+                <button
+                  className="text-action"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void remove(material)}
+                >
+                  刪除素材
+                </button>
+              </div>
+            ))}
+          </div>
+          {message && <p role="status">{message}</p>}
+        </section>
+      )}
+      {ready && (
+        <>
+          <div hidden={pool !== "good"}>
+            <PoolLayoutEditor pool="good" materials={materials} />
+          </div>
+          <div hidden={pool !== "bad"}>
+            <PoolLayoutEditor pool="bad" materials={materials} />
+          </div>
+        </>
+      )}
     </>
   );
 }
@@ -125,7 +234,13 @@ type DragState = {
   box: GiftLayoutBox;
 };
 
-function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
+function PoolLayoutEditor({
+  pool,
+  materials,
+}: {
+  pool: GiftPool;
+  materials: GiftMaterial[];
+}) {
   const [total, setTotal] = useState<number | null>(null);
   const [saved, setSaved] = useState<GiftLayout | null>(null);
   const [layout, setLayout] = useState<GiftLayout | null>(null);
@@ -155,7 +270,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
         if (controller.signal.aborted) return;
         setTotal(state.total);
         const stored = state.manualLayout
-          ? editableGiftLayout(state.manualLayout)
+          ? editableGiftLayout(state.manualLayout, state.materials)
           : null;
         setSaved(stored);
         setLayout(
@@ -186,7 +301,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
     layout !== null && JSON.stringify(layout) !== JSON.stringify(initial);
   const overlaps = overlappingSlots(layout?.boxes ?? []);
   const selectedBox = layout?.boxes[selected];
-  const selectedCover = giftCover(selected, selectedBox?.cover);
+  const selectedCover = giftCover(selected, selectedBox?.cover, materials);
   const matchesCount = saved?.boxes.length === total;
 
   function align(value: number) {
@@ -206,7 +321,8 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
 
   function startCrop(index: number) {
     const box = layout?.boxes[index];
-    if (!box || !giftCover(index, box.cover).flexible || saving) return;
+    if (!box || !giftCover(index, box.cover, materials).flexible || saving)
+      return;
     setSelected(index);
     setCropEdit({ index, draft: beginGiftCrop(box, index) });
     setNotice("");
@@ -242,7 +358,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
     height: number,
   ) {
     if (!layout) return;
-    const { ratio, flexible } = giftCover(index, box.cover);
+    const { ratio, flexible } = giftCover(index, box.cover, materials);
     const maxWidth = LAYOUT_WIDTH - box.left;
     const maxHeight = layout.height - box.top;
     if (flexible) {
@@ -290,7 +406,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
     if (mode === "move") {
       moveBox(index, box, align(box.left + dx), align(box.top + dy));
     } else {
-      const { ratio, flexible } = giftCover(index, box.cover);
+      const { ratio, flexible } = giftCover(index, box.cover, materials);
       const widthDelta =
         !flexible && Math.abs(dy * ratio) > Math.abs(dx) ? dy * ratio : dx;
       resizeBox(
@@ -309,7 +425,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
   function addMaterial(cover: number, at?: { x: number; y: number }) {
     if (!layout || total === null || saving || layout.boxes.length >= total)
       return;
-    const { ratio } = giftCover(0, cover);
+    const { ratio } = giftCover(0, cover, materials);
     const width = Math.min(250, 250 * ratio);
     const height = width / ratio;
     const box: GiftLayoutBox = { cover, width, height, left: 0, top: 0 };
@@ -364,7 +480,8 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
     if (
       !Number.isInteger(cover) ||
       cover < 1 ||
-      cover > MATERIAL_NAMES.length ||
+      (cover > MATERIAL_NAMES.length &&
+        !materials.some((material) => material.id === cover)) ||
       !canvasRef.current
     )
       return;
@@ -439,7 +556,8 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
       </p>
     );
 
-  const invalid = layout.boxes.length !== total || !isGiftLayout(layout);
+  const invalid =
+    layout.boxes.length !== total || !isGiftLayout(layout, materials);
   const minHeight = Math.ceil(
     Math.max(120, ...layout.boxes.map((box) => box.top + box.height)),
   );
@@ -494,7 +612,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
             type="button"
             disabled={saving}
             onClick={() => {
-              setLayout(automaticGiftLayout(total));
+              setLayout(automaticGiftLayout(total, 620, materials));
               setSelected(0);
               setNotice("");
             }}
@@ -665,9 +783,11 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
           <span>拖曳至畫布或雙擊新增，可重複使用素材</span>
         </div>
         <div className="layout-material-row">
-          {MATERIAL_NAMES.map((name, index) => {
-            const cover = index + 1;
-            const { flexible } = giftCover(0, cover);
+          {[
+            ...MATERIAL_NAMES.map((name, index) => ({ name, id: index + 1 })),
+            ...materials,
+          ].map(({ name, id: cover }) => {
+            const { flexible, src } = giftCover(0, cover, materials);
             const full = layout.boxes.length >= total;
             return (
               <button
@@ -693,13 +813,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
                 onDragEnd={() => setDraggingMaterial(false)}
               >
                 <span className="layout-material-thumb">
-                  <Image
-                    src={`/assets/draw/cover-${cover}.webp`}
-                    alt=""
-                    fill
-                    unoptimized
-                    draggable={false}
-                  />
+                  <Image src={src} alt="" fill unoptimized draggable={false} />
                   {flexible && (
                     <span className="layout-material-crop" aria-hidden="true">
                       裁切
@@ -803,7 +917,11 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
             </div>
           )}
           {layout.boxes.map((box, index) => {
-            const { cover, flexible, ratio } = giftCover(index, box.cover);
+            const { flexible, ratio, src } = giftCover(
+              index,
+              box.cover,
+              materials,
+            );
             return (
               <div
                 key={index}
@@ -862,7 +980,7 @@ function PoolLayoutEditor({ pool }: { pool: GiftPool }) {
                     }
                   >
                     <Image
-                      src={`/assets/draw/cover-${cover}.webp`}
+                      src={src}
                       alt=""
                       fill
                       unoptimized

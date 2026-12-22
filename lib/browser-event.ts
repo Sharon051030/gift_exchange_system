@@ -7,7 +7,11 @@ import {
 } from "./draw-engine";
 import type { Participant, DrawResult } from "./event-types";
 import type { PublicDrawState } from "./draw-public";
-import { isGiftLayout, type GiftLayout } from "./gift-layout";
+import {
+  isGiftLayout,
+  type GiftLayout,
+  type GiftMaterial,
+} from "./gift-layout";
 
 export const POOLS = ["good", "bad"] as const;
 export const poolLabel = (pool: GiftPool) =>
@@ -51,6 +55,7 @@ export type LocalAudit = {
 };
 export type LocalEvent = {
   name: string;
+  materials?: GiftMaterial[];
   paused: boolean;
   updatedAt: string;
   pools: Record<GiftPool, LocalPool>;
@@ -170,6 +175,7 @@ export function localPublicState(
     version: String(p.version),
     reservedSlot: p.reservation?.slotNumber ?? null,
     manualLayout: p.layout,
+    materials: e.materials ?? [],
     opened: p.draws.map((d) => ({
       slotNumber: d.slotNumber,
       photoUrl: requiredPerson(p, d.providerId).photoData,
@@ -219,7 +225,9 @@ export function localOverview(e: LocalEvent) {
     const p = e.pools[pool];
     return p.participants.map((person) => ({
       ...displayPerson(person),
-      attendance: p.pendingRemovalIds?.includes(person.id) ? "重置後移除" : "已到場",
+      attendance: p.pendingRemovalIds?.includes(person.id)
+        ? "重置後移除"
+        : "已到場",
       drawStatus: p.draws.some((d) => d.drawerId === person.id)
         ? "已完成"
         : p.complete
@@ -488,7 +496,9 @@ export function localDelete(
   }
   p.participants = p.participants.filter((person) => person.id !== id);
   if (p.pendingRemovalIds) {
-    p.pendingRemovalIds = p.pendingRemovalIds.filter((pendingId) => pendingId !== id);
+    p.pendingRemovalIds = p.pendingRemovalIds.filter(
+      (pendingId) => pendingId !== id,
+    );
   }
   if (p.startId === id || p.currentId === id || p.participants.length < 2) {
     p.startId = p.currentId = null;
@@ -514,7 +524,9 @@ export function localReset(
     p.complete = false;
     if (p.pendingRemovalIds?.length) {
       const pending = new Set(p.pendingRemovalIds);
-      p.participants = p.participants.filter((person) => !pending.has(person.id));
+      p.participants = p.participants.filter(
+        (person) => !pending.has(person.id),
+      );
       delete p.pendingRemovalIds;
     }
     p.version++;
@@ -535,7 +547,7 @@ export function localSetLayout(
   if (expected !== total(p)) throw new Error("獎池格數已變更，請重新載入。");
   if (
     layout !== null &&
-    (!isGiftLayout(layout) || layout.boxes.length !== total(p))
+    (!isGiftLayout(layout, e.materials) || layout.boxes.length !== total(p))
   )
     throw new Error("請檢查格數、長寬比與重疊位置。");
   p.layout = layout;
@@ -579,6 +591,31 @@ export function validateBackup(input: unknown): LocalEvent {
     !Number.isFinite(Date.parse(e.updatedAt))
   )
     throw new Error("備份活動資料不完整。");
+  if (e.materials !== undefined) {
+    if (
+      !Array.isArray(e.materials) ||
+      e.materials.length > 100 ||
+      new Set(e.materials.map((m) => m?.id)).size !== e.materials.length ||
+      e.materials.some(
+        (m) =>
+          !m ||
+          !Number.isSafeInteger(m.id) ||
+          m.id < 10 ||
+          typeof m.name !== "string" ||
+          !m.name.trim() ||
+          m.name.length > 120 ||
+          !Number.isInteger(m.width) ||
+          !Number.isInteger(m.height) ||
+          m.width < 1 ||
+          m.height < 1 ||
+          m.width > 1600 ||
+          m.height > 1600 ||
+          typeof m.image !== "string" ||
+          !/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(m.image),
+      )
+    )
+      throw new Error("備份包裝素材資料無效。");
+  }
   for (const pool of POOLS) {
     const p = e.pools[pool];
     if (
@@ -588,7 +625,7 @@ export function validateBackup(input: unknown): LocalEvent {
       typeof p.complete !== "boolean" ||
       !Number.isSafeInteger(p.version) ||
       p.version < 0 ||
-      (p.layout !== null && !isGiftLayout(p.layout))
+      (p.layout !== null && !isGiftLayout(p.layout, e.materials))
     )
       throw new Error("備份獎池資料無效。");
     const ids = new Set<string>();
@@ -614,10 +651,12 @@ export function validateBackup(input: unknown): LocalEvent {
         throw new Error("備份包含無效的姓名或照片。");
       ids.add(person.id);
     }
-    if (p.pendingRemovalIds !== undefined &&
-        (!Array.isArray(p.pendingRemovalIds) ||
-          p.pendingRemovalIds.some((id) => !ids.has(id)) ||
-          new Set(p.pendingRemovalIds).size !== p.pendingRemovalIds.length))
+    if (
+      p.pendingRemovalIds !== undefined &&
+      (!Array.isArray(p.pendingRemovalIds) ||
+        p.pendingRemovalIds.some((id) => !ids.has(id)) ||
+        new Set(p.pendingRemovalIds).size !== p.pendingRemovalIds.length)
+    )
       throw new Error("備份待移除參加者資料無效。");
     if (
       (p.startId === null) !== (p.currentId === null) ||

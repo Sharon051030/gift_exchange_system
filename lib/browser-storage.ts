@@ -18,6 +18,7 @@ import {
 } from "./browser-event";
 import { isCompletedTear } from "./paper-tear";
 import type { GiftPool } from "./draw-engine";
+import type { GiftMaterial } from "./gift-layout";
 
 type Profile = { id: string; name: string; salt: string; hash: string };
 type Root = { profile: Profile | null; event: LocalEvent };
@@ -210,7 +211,7 @@ export async function importLocalBackup(input: unknown) {
   });
 }
 
-export async function prepareLocalPhoto(file: File) {
+async function prepareLocalImage(file: File, maxDimension: number) {
   if (
     !file.size ||
     file.size > 20 * 1024 * 1024 ||
@@ -228,17 +229,92 @@ export async function prepareLocalPhoto(file: File) {
       bitmap.width * bitmap.height > 60_000_000
     )
       throw new Error("照片解析度過大。");
-    const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height)),
+    const scale = Math.min(
+        1,
+        maxDimension / Math.max(bitmap.width, bitmap.height),
+      ),
       canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("無法處理照片。");
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/webp", 0.84);
+    return {
+      image: canvas.toDataURL("image/webp", 0.84),
+      width: canvas.width,
+      height: canvas.height,
+    };
   } finally {
     bitmap.close();
   }
+}
+
+export async function prepareLocalPhoto(file: File) {
+  return (await prepareLocalImage(file, 800)).image;
+}
+
+export async function addLocalMaterials(files: File[]) {
+  const images: Omit<GiftMaterial, "id">[] = [];
+  const failed: string[] = [];
+  for (const file of files) {
+    try {
+      const image = await prepareLocalImage(file, 1600);
+      if (
+        image.width / image.height < 0.1 ||
+        image.width / image.height > 10 ||
+        !image.image.startsWith("data:image/webp;base64,")
+      )
+        throw new Error("圖片比例不支援");
+      images.push({ ...image, name: file.name.slice(0, 120) });
+    } catch {
+      failed.push(file.name);
+    }
+  }
+  return transaction(true, (root) => {
+    const host = requireHost(root);
+    const materials = (root.event.materials ??= []);
+    if (materials.length + images.length > 100)
+      throw new Error("最多可儲存 100 張包裝素材。");
+    for (const image of images) {
+      let id: number;
+      do {
+        id = 10 + crypto.getRandomValues(new Uint32Array(1))[0];
+      } while (materials.some((material) => material.id === id));
+      materials.push({ ...image, id });
+    }
+    if (images.length)
+      audit(
+        root.event,
+        host.name,
+        "新增禮物包裝",
+        root.event.name,
+        `新增 ${images.length} 張素材`,
+      );
+    return { materials, failed, count: images.length };
+  });
+}
+
+export async function deleteLocalMaterial(id: number) {
+  return transaction(true, (root) => {
+    const host = requireHost(root);
+    const material = root.event.materials?.find((m) => m.id === id);
+    if (!material) throw new Error("素材已不存在。");
+    if (
+      [root.event.pools.good, root.event.pools.bad].some((p) =>
+        p.layout?.boxes.some((b) => b.cover === id),
+      )
+    )
+      throw new Error("此素材仍用於已儲存的排版，請先替換並儲存排版。");
+    root.event.materials = root.event.materials!.filter((m) => m.id !== id);
+    audit(
+      root.event,
+      host.name,
+      "刪除禮物包裝",
+      root.event.name,
+      material.name,
+    );
+    return root.event.materials;
+  });
 }
 
 function newParticipant(

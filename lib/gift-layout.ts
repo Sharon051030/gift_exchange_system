@@ -22,13 +22,49 @@ export const DEFAULT_GIFT_CROP: GiftCrop = { x: 0.5, y: 0.5, zoom: 1 };
 export const MAX_GIFT_ZOOM = 100;
 export type GiftLayoutBox = CollageBox & { cover?: number; crop?: GiftCrop };
 export type GiftLayout = { height: number; boxes: GiftLayoutBox[] };
+export type GiftMaterial = {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  image: string;
+};
 export type GiftCropDraft = { frame: CollageBox; image: CollageBox };
 export type CropEdge = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 
-export function giftCover(index: number, selectedCover?: number) {
+export function giftCover(
+  index: number,
+  selectedCover?: number,
+  materials: readonly GiftMaterial[] = [],
+) {
   const cover = selectedCover ?? COVER_ORDER[index % COVER_ORDER.length];
+  const custom = materials.find((material) => material.id === cover);
+  if (custom)
+    return {
+      cover,
+      ratio: custom.width / custom.height,
+      flexible: false,
+      src: custom.image,
+    };
+  if (cover < 1 || cover > COVER_DIMENSIONS.length) return giftCover(index);
   const [width, height] = COVER_DIMENSIONS[cover - 1];
-  return { cover, ratio: width / height, flexible: FLEXIBLE_COVERS.has(cover) };
+  return {
+    cover,
+    ratio: width / height,
+    flexible: FLEXIBLE_COVERS.has(cover),
+    src: `/assets/draw/cover-${cover}.webp`,
+  };
+}
+
+export function automaticCover(
+  index: number,
+  materials: readonly GiftMaterial[] = [],
+) {
+  return giftCover(
+    index,
+    materials.length ? materials[index % materials.length].id : undefined,
+    materials,
+  );
 }
 
 export function blankGiftLayout(): GiftLayout {
@@ -37,24 +73,35 @@ export function blankGiftLayout(): GiftLayout {
 
 // Existing saved layouts used their slot's default cover. Resolve it before
 // editing so moving or deleting a different slot never changes the material.
-export function editableGiftLayout(layout: GiftLayout): GiftLayout {
+export function editableGiftLayout(
+  layout: GiftLayout,
+  materials: readonly GiftMaterial[] = [],
+): GiftLayout {
   return {
     ...layout,
     boxes: layout.boxes.map((box, index) => ({
       ...box,
-      cover: giftCover(index, box.cover).cover,
+      cover: giftCover(index, box.cover, materials).cover,
     })),
   };
 }
 
-export function automaticGiftLayout(total: number, height = 620): GiftLayout {
-  return editableGiftLayout(
-    buildGiftCollage(
-      Array.from({ length: total }, (_, index) => giftCover(index)),
-      LAYOUT_WIDTH,
-      height,
-    ),
+export function automaticGiftLayout(
+  total: number,
+  height = 620,
+  materials: readonly GiftMaterial[] = [],
+): GiftLayout {
+  const covers = Array.from({ length: total }, (_, index) =>
+    automaticCover(index, materials),
   );
+  const layout = buildGiftCollage(covers, LAYOUT_WIDTH, height);
+  return {
+    ...layout,
+    boxes: layout.boxes.map((box, index) => ({
+      ...box,
+      cover: covers[index].cover,
+    })),
+  };
 }
 
 export function cropGeometry(
@@ -248,7 +295,10 @@ export function overlappingSlots(boxes: CollageBox[]) {
   return slots;
 }
 
-export function isGiftLayout(value: unknown): value is GiftLayout {
+export function isGiftLayout(
+  value: unknown,
+  materials: readonly GiftMaterial[] = [],
+): value is GiftLayout {
   if (
     !value ||
     typeof value !== "object" ||
@@ -277,11 +327,12 @@ export function isGiftLayout(value: unknown): value is GiftLayout {
       box.cover !== undefined &&
       (!Number.isInteger(box.cover) ||
         box.cover < 1 ||
-        box.cover > COVER_DIMENSIONS.length)
+        (box.cover > COVER_DIMENSIONS.length &&
+          !materials.some((material) => material.id === box.cover)))
     )
       return false;
     const { left, top, width, height: boxHeight, crop } = box;
-    const { ratio, flexible } = giftCover(index, box.cover);
+    const { ratio, flexible } = giftCover(index, box.cover, materials);
     if (
       crop !== undefined &&
       (!flexible ||

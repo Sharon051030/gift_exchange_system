@@ -20,9 +20,8 @@ import type {
 import type { GiftPool } from "@/lib/draw-engine";
 import { buildGiftCollage } from "@/lib/draw-mosaic";
 import {
-  COVER_ORDER,
   COVER_DIMENSIONS,
-  FLEXIBLE_COVERS,
+  automaticCover,
   cropGeometry,
   cropImageStyle,
   giftCover,
@@ -182,6 +181,7 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
   }, [loadStatus, pool, eventState?.eventComplete]);
 
   const total = eventState?.total ?? 0;
+  const materials = eventState?.materials;
   const manualLayout =
     eventState?.manualLayout?.boxes.length === total
       ? eventState.manualLayout
@@ -192,16 +192,16 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
         ? scaleGiftLayout(manualLayout, wallSize.width)
         : buildGiftCollage(
             Array.from({ length: total }, (_, index) => {
-              const cover = COVER_ORDER[index % COVER_ORDER.length];
+              const material = automaticCover(index, materials);
               return {
-                ratio: coverRatios[cover - 1],
-                flexible: FLEXIBLE_COVERS.has(cover),
+                ratio: coverRatios[material.cover - 1] ?? material.ratio,
+                flexible: material.flexible,
               };
             }),
             wallSize.width,
             wallSize.height,
           ),
-    [total, coverRatios, wallSize, manualLayout],
+    [total, coverRatios, wallSize, manualLayout, materials],
   );
 
   const loadState = useCallback(async (selectedPool: GiftPool) => {
@@ -490,8 +490,10 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
       opened ? ".slot-avatar img" : ".mosaic-cover img",
     );
     const layoutBox = manualLayout?.boxes[slot - 1];
-    const cover = giftCover(slot - 1, layoutBox?.cover).cover;
-    let coverSource = `/assets/draw/cover-${cover}.webp`;
+    const material = layoutBox
+      ? giftCover(slot - 1, layoutBox.cover, materials)
+      : automaticCover(slot - 1, materials);
+    let coverSource = material.src;
     if (
       !opened &&
       layoutBox?.crop &&
@@ -733,7 +735,10 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
               const isActive = selection?.slot === slotNumber && showDialog;
               const opened = openedBySlot.get(slotNumber);
               const layoutBox = manualLayout?.boxes[index];
-              const { cover, flexible } = giftCover(index, layoutBox?.cover);
+              const { cover, flexible, ratio, src } = layoutBox
+                ? giftCover(index, layoutBox.cover, materials)
+                : automaticCover(index, materials);
+              const imageRatio = coverRatios[cover - 1] ?? ratio;
               const isReserved = eventState.reservedSlot === slotNumber;
               const position = {
                 left: box.left,
@@ -764,11 +769,7 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
                         : `第 ${slotNumber} 格，${isReserved ? "繼續拆封" : "未開啟"}`
                     }
                     onClick={(event) =>
-                      handleSlot(
-                        slotNumber,
-                        event.currentTarget,
-                        coverRatios[cover - 1],
-                      )
+                      handleSlot(slotNumber, event.currentTarget, imageRatio)
                     }
                   >
                     <span
@@ -781,19 +782,20 @@ export function DrawExperience({ initialPool }: { initialPool: GiftPool }) {
                             ? cropImageStyle(
                                 box.width,
                                 box.height,
-                                coverRatios[cover - 1],
+                                imageRatio,
                                 layoutBox.crop,
                               )
                             : { position: "absolute", inset: 0 }
                         }
                       >
                         <Image
-                          src={`/assets/draw/cover-${cover}.webp`}
+                          src={src}
                           alt=""
                           fill
                           unoptimized
                           loading="eager"
                           onLoad={(event) => {
+                            if (cover > COVER_DIMENSIONS.length) return;
                             const image = event.currentTarget;
                             if (!image.naturalWidth || !image.naturalHeight)
                               return;
